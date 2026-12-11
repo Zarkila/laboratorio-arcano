@@ -83,7 +83,33 @@ export function researchPoints(total, dc) {
   return total >= dc + 5 ? 2 : Number(total >= dc);
 }
 
+export function gradeUpgradeKey(kind, level) {
+  return `${kind}:${level}`;
+}
+
+export function reversibleUpgrades(state) {
+  const upgrades = state.works.filter(work => work.kind !== "restore").map(work => {
+    const { kind } = work;
+    const level = ["tier", "servant"].includes(kind) ? state[kind] + 1 : null;
+    const key = level ? gradeUpgradeKey(kind, level) : kind;
+    const rule = kind === "tier" ? TIERS[level - 1] : kind === "servant" ? SERVANT[level - 1] : MODULES[kind];
+    return { id: `work:${key}`, key, kind, level, work, rule, label: `${work.name} (em construção)` };
+  }).filter(upgrade => upgrade.rule);
+
+  for (const [kind, rule] of Object.entries(MODULES)) {
+    if (Object.hasOwn(state.modules, kind)) upgrades.push({ id: kind, key: kind, kind, rule, label: rule.name });
+  }
+  for (const [kind, rules, minimum] of [["tier", TIERS, 2], ["servant", SERVANT, 1]]) {
+    const level = state[kind];
+    if (level < minimum || !rules[level - 1]) continue;
+    const rule = rules[level - 1];
+    const key = gradeUpgradeKey(kind, level);
+    upgrades.push({ id: key, key, kind, level, rule, label: rule.name });
+  }
+  return upgrades;
+}
+
 export function emptyLab() {
   return { tier: 0, site: "", destroyed: false, works: [], modules: {}, servant: 0,
-    rounds: 0, projects: {}, grim: {}, tasks: {}, used: {}, orders: {}, history: [], receipts: [] };
+    rounds: 0, projects: {}, grim: {}, tasks: {}, used: {}, orders: {}, history: [], receipts: [], upgradeRecords: {} };
 }

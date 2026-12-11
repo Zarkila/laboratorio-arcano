@@ -37,10 +37,12 @@ async function writeLab(actor, state) {
 export function synchronizePermissions(actor) {
   if (!game.users.activeGM?.isSelf || !labJournal(actor)) return;
   return runQueued(actor.id, async () => {
+    const journal = labJournal(actor);
+    if (!journal) return;
     const state = readLab(actor);
     const ownership = labOwnership(actor);
     const replace = foundry.data.operators.ForcedReplacement.create;
-    await labJournal(actor).update({ ownership: replace(ownership) });
+    await journal.update({ ownership: replace(ownership) });
     for (const project of Object.values(state.projects)) {
       const spell = game.items.get(project.itemId);
       if (spell && !project.addToLists) await spell.update({ ownership: replace(ownership) });
@@ -82,6 +84,12 @@ async function handle(body, { user } = {}) {
       try {
         const value = await commands[action]({ actor, state, data: data ?? {}, user, tx });
         if (value?.skip) return value.value;
+        if (value?.deleteJournal) {
+          await tx.commit();
+          const deleted = await value.deleteJournal.delete();
+          if (!deleted) throw new Error("O registro do laboratório não pôde ser excluído.");
+          return;
+        }
         state.receipts.push({ id: request, user: user.id, value });
         state.receipts = state.receipts.slice(-80);
         await tx.commit();
@@ -167,6 +175,24 @@ class Changes {
       if (current) await current.update({ "system.quantity": before.system.quantity });
       else await this.actor.createEmbeddedDocuments("Item", [before], { keepId: true });
     });
+  }
+
+  restoreItemUnit(source) {
+    let restorePrevious;
+    this.stage(async () => {
+      const current = this.actor.items.get(source._id);
+      if (current) {
+        const quantity = Number(current.system.quantity ?? 1);
+        await current.update({ "system.quantity": quantity + 1 });
+        restorePrevious = () => current.update({ "system.quantity": quantity });
+        return;
+      }
+      const [created] = await this.actor.createEmbeddedDocuments("Item", [{
+        ...source, system: { ...source.system, quantity: 1 }
+      }], { keepId: true });
+      if (!created) throw new Error("O componente consumido não pôde ser devolvido.");
+      restorePrevious = () => created.delete();
+    }, () => restorePrevious());
   }
 
   addItem(source, actor = this.actor) {

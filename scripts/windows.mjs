@@ -2,7 +2,7 @@ import { ArcaneWindow, ID, ask, button, choices, escape, input, readControl, tab
 import { readLab, command, labJournal } from "./storage.mjs";
 import { SpellCreator, chooseModel } from "./spells.mjs";
 import { availableSlots, canCast, eligibleScrolls } from "./lab.mjs";
-import { COMPLICATIONS, MODULES, RESEARCH, RULES, SERVANT, TIERS, projectTerms } from "./rules.mjs";
+import { COMPLICATIONS, MODULES, RESEARCH, RULES, SERVANT, TIERS, projectTerms, reversibleUpgrades } from "./rules.mjs";
 
 const sections = { site: "Laboratório", projects: "Pesquisa", grim: "Grimório", orders: "Pergaminhos", tasks: "Pendências", log: "Histórico" };
 const statuses = {
@@ -150,9 +150,10 @@ export class LabWindow extends ArcaneWindow {
     if (action === "task") {
       const record = state.tasks[id];
       const options = {
-        components: { pay: "Pagar", lose: "Perder dois pontos" }, repeat: { keep: "Manter", reroll: "Repetir teste" },
-        vizier: { keep: "Manter a falha", point: "Receber 1 ponto" },
-        complication: { keep: "Manter", reroll: "Usar o Acólito" },
+        components: { pay: "Pagar", lose: "Perder dois pontos" },
+        repeat: state.modules.shelf ? { keep: "Manter", reroll: "Repetir teste" } : { keep: "Manter" },
+        vizier: state.servant >= 3 ? { keep: "Manter a falha", point: "Receber 1 ponto" } : { keep: "Manter a falha" },
+        complication: state.servant >= 2 ? { keep: "Manter", reroll: "Usar o Acólito" } : { keep: "Manter" },
         chooseComplication: {
           first: COMPLICATIONS[record.result]?.[0] ?? "Primeiro resultado",
           second: COMPLICATIONS[record.second]?.[0] ?? "Segundo resultado"
@@ -229,6 +230,26 @@ export class LabWindow extends ArcaneWindow {
   }
 
   async admin(state, kind) {
+    if (kind === "undoUpgrade" || kind === "deleteLab") {
+      if (!game.user.isGM) return;
+      const journalId = labJournal(this.actor)?.id;
+      if (!journalId) return;
+      if (kind === "deleteLab") {
+        const data = await form("Excluir laboratório",
+          rule(`Excluir definitivamente o laboratório de ${this.actor.name}? O registro, o Grimório do laboratório, os projetos, as encomendas e o histórico serão apagados. O recipiente e os itens e magias permanentes continuam na mesa.`),
+          opt("Confirmo a exclusão definitiva do laboratório", "confirm"));
+        if (data?.confirm) return this.run("admin", { ...data, kind, journalId });
+        return;
+      }
+      const upgrades = reversibleUpgrades(state);
+      if (!upgrades.length) return;
+      const options = Object.fromEntries(upgrades.map(upgrade => [upgrade.id, `${upgrade.label} · devolver ${po(upgrade.rule.cost)}`]));
+      const data = await form("Desfazer upgrade",
+        rule("O ouro da obra volta à ficha. Componentes voltam quando o consumo foi registrado. Para baixar um tier, desfaça primeiro as obras e os upgrades que dependem dele."),
+        select("Upgrade", "upgrade", options));
+      if (data) return this.run("admin", { ...data, kind, journalId });
+      return;
+    }
     const fields = {
       destroy: [rule("Registra a destruição do recipiente e aplica a proteção do Cofre, quando instalado."), note("Motivo")],
       restore: [input("Novo recipiente", "site", "")],
@@ -269,7 +290,9 @@ export class LabWindow extends ArcaneWindow {
       + (state.servant < 3 ? button(`Formar ${SERVANT[state.servant].name}`, "build", { id: "servant", disabled: state.destroyed || state.servant >= state.tier || state.works.some(w => w.kind === "servant") }) : ""));
     return `<p><strong>${escape(state.site || "Espaço extradimensional ainda não registrado")}</strong> · Tier ${state.tier}${state.destroyed ? " · Recipiente destruído" : ""}</p>
       ${game.user.isGM ? row(button("Pré-requisitos", "admin", { id: "prerequisites" }), button("Corrigir estado", "admin", { id: "correction" }),
-        button("Registrar descanso", "admin", { id: "rest" }), state.destroyed ? button("Remontar", "admin", { id: "restore" }) : state.tier ? button("Registrar destruição", "admin", { id: "destroy" }) : "") : ""}
+        button("Registrar descanso", "admin", { id: "rest" }), state.destroyed ? button("Remontar", "admin", { id: "restore" }) : state.tier ? button("Registrar destruição", "admin", { id: "destroy" }) : "",
+        reversibleUpgrades(state).length ? button("Desfazer upgrade", "admin", { id: "undoUpgrade" }) : "",
+        labJournal(this.actor) ? button("Excluir laboratório", "admin", { id: "deleteLab" }) : "") : ""}
       ${constructions}${tiers}<details><summary>Módulos opcionais</summary>${modules}</details>${servant}`;
   }
 

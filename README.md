@@ -11,6 +11,7 @@ Suplemento de mesa para Foundry VTT 14.371 e dnd5e 6.1.2. A ficha do personagem 
 ## Na mesa
 
 - Abra **Laboratório** para registrar o espaço, construir e instalar módulos. O dinheiro sai da ficha. Registre os descansos longos pela ficha normal.
+- No painel do mestre, abra **Consultar → Laboratório**. **Desfazer upgrade** cancela uma obra ou reverte um upgrade concluído, devolve o ouro e restitui o componente quando o consumo foi registrado. **Excluir laboratório** apaga o registro e encerra os efeitos temporários de protótipos e infusões. O recipiente e as magias permanentes são preservados.
 - Em **Pesquisa**, use **Criar proposta** ou copie uma magia existente. O mestre revisa no painel. Inicie e pague o projeto aprovado, registre os turnos opcionais e acompanhe o protótipo e as pendências.
 - Conclua o projeto para encontrar o item nativo no **Grimório**. Use a ação de troca após o descanso quando a fórmula já puder ser aprendida.
 - No **Criador**, use as abas de identidade, conjuração, atividades e prévia. Cada atividade abre o editor visual do próprio dnd5e, inclusive para parcelas, escalonamento, consumo, regiões e invocações. Para cobrar um item da ficha como componente, associe o consumo à Activity. Rascunhos ficam salvos por usuário e personagem. Busque e marque as listas de classe e subclasse em **Identidade**. Em **Conjuração e alvos**, escolha valores comuns ou use as opções de personalização para registrar detalhes e fórmulas.

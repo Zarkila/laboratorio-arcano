@@ -1,8 +1,8 @@
-import { labOwnership } from "./storage.mjs";
+import { labJournal, labOwnership } from "./storage.mjs";
 import { grantedSpell } from "./grants.mjs";
 import { ID, clone, escape, uid } from "./ui.mjs";
 import { createSpell, spellLists, spellSource, validateSpell } from "./spells.mjs";
-import { COMPLICATIONS, ELEMENT_DAMAGE, MODULES, SCROLL_2024, SERVANT, TIERS, projectTerms, researchPoints } from "./rules.mjs";
+import { COMPLICATIONS, ELEMENT_DAMAGE, MODULES, SCROLL_2024, SERVANT, TIERS, gradeUpgradeKey, projectTerms, researchPoints, reversibleUpgrades } from "./rules.mjs";
 
 const WEEK = 7 * 86400;
 const nativeRoll = async (formula, actor, flavor) => {
@@ -235,12 +235,51 @@ function expireGrant({ tx }, carrier, id) {
   tx.stage(() => item.setFlag(ID, "grant.active", false), () => item.setFlag(ID, "grant.active", true));
 }
 
+function undoUpgrade(ctx, upgrade) {
+  const { actor, state, tx } = ctx;
+  const { key, kind, level, rule, work } = upgrade;
+  const record = work?.record ?? state.upgradeRecords[key];
+  if (work) {
+    state.works = state.works.filter(entry => entry !== work);
+    if (kind === "tier" && level === 1) state.site = "";
+  } else if (kind === "tier" || kind === "servant") {
+    requireRule(!state.works.some(entry => entry.kind === kind), "Cancele a obra em andamento antes de desfazer o upgrade concluído.");
+    const previous = level - 1;
+    if (kind === "tier") {
+      requireRule(state.servant <= previous && !state.works.some(entry => entry.kind === "servant" && state.servant >= previous)
+        && !Object.entries(MODULES).some(([module, config]) => config.tier > previous &&
+          (Object.hasOwn(state.modules, module) || state.works.some(entry => entry.kind === module))),
+      "Desfaça primeiro os módulos, as obras e as formas do Servo que exigem este tier.");
+      const project = hasProject(state, state.active);
+      if (project?.level > TIERS[previous - 1].max) {
+        project.status = "paused";
+        state.active = null;
+        addLog(state, `${project.source.name} pausada por exigir um tier superior.`);
+      }
+    } else if (previous === 0 || record?.previousServantInfo !== undefined) {
+      state.servantInfo = record?.previousServantInfo ?? undefined;
+    }
+    state[kind] = previous;
+  } else {
+    delete state.modules[kind];
+    if (kind === "automaton") delete state.automatonJammed;
+    if (kind === "martial" && state.infusion) {
+      expireGrant(ctx, game.actors.get(state.infusion.allyId), state.infusion.grantId);
+      delete state.infusion;
+    }
+  }
+  delete state.upgradeRecords[key];
+  tx.actorUpdate("system.currency.gp", Number(actor.system.currency.gp ?? 0) + rule.cost);
+  if (record?.component) tx.restoreItemUnit(record.component);
+  addLog(state, `Upgrade desfeito · ${upgrade.label} · ${rule.cost} po devolvidas.`);
+}
+
 export const actions = {
   async build({ actor, state, data, user, tx }) {
     requireRule(!state.destroyed, "Remonte o laboratório antes de iniciar outra obra.");
     const key = text(data.kind, 30);
     requireRule(!state.works.some(w => w.kind === key), "Essa obra já está em andamento.");
-    let rule, config = {};
+    let rule, component, config = {};
     if (key === "tier") {
       rule = TIERS[state.tier];
       requireRule(rule, "Todos os tiers já foram concluídos.");
@@ -252,6 +291,7 @@ export const actions = {
         const item = actor.items.get(data.itemId);
         requireRule(item && itemChoices(item, state.tier3Item), `O mestre exige ${state.tier3Item} para o tier 3.`);
         tx.consume(item);
+        component = item.toObject();
       }
     } else if (key === "servant") {
       live(state);
@@ -270,11 +310,12 @@ export const actions = {
         const item = actor.items.get(data.itemId);
         requireRule(item && (itemChoices(item, rule.item) || user.isGM), `Selecione o item exigido: ${rule.item}.`);
         tx.consume(item);
+        component = item.toObject();
         config.installedItem = item.name;
       }
     }
     tx.charge(rule.cost);
-    state.works.push({ kind: key, name: rule.name, remaining: rule.rests, config });
+    state.works.push({ kind: key, name: rule.name, remaining: rule.rests, config, record: { component } });
     addLog(state, `Obra iniciada · ${rule.name} · ${rule.cost} po.`);
   },
 
@@ -293,12 +334,18 @@ export const actions = {
     for (const work of state.works) {
       if (state.destroyed && work.kind !== "restore") continue;
       if (--work.remaining > 0) continue;
-      if (work.kind === "tier") state.tier++;
-      else if (work.kind === "servant") {
+      if (work.kind === "tier") {
+        state.tier++;
+        if (work.record?.component) state.upgradeRecords[gradeUpgradeKey("tier", state.tier)] = work.record;
+      } else if (work.kind === "servant") {
         state.servant++;
+        state.upgradeRecords[gradeUpgradeKey("servant", state.servant)] = { previousServantInfo: state.servantInfo ?? null };
         state.servantInfo = { ...state.servantInfo, ...Object.fromEntries(Object.entries(work.config).filter(([, value]) => value)) };
       } else if (work.kind === "restore") state.destroyed = false;
-      else state.modules[work.kind] = work.config;
+      else {
+        state.modules[work.kind] = work.config;
+        if (work.record?.component) state.upgradeRecords[work.kind] = work.record;
+      }
       addLog(state, `Obra concluída · ${work.name}.`);
     }
     state.works = state.works.filter(work => work.remaining > 0);
@@ -537,18 +584,21 @@ export const actions = {
       }
     } else if (record.type === "repeat") {
       requireRule(["keep", "reroll"].includes(data.choice), "Escolha manter ou repetir.");
+      requireRule(data.choice !== "reroll" || state.modules.shelf, "A Estante Sussurrante precisa estar instalada.");
       if (data.choice === "reroll") project.used.shelf = true;
       const [total, natural] = data.choice === "reroll" ? await arcana(actor, project, state, record.hadAdvantage) : [record.roll, record.natural];
       await resolveTurn(ctx, project, total, natural, false);
     } else if (record.type === "vizier") {
       requireRule(["keep", "point"].includes(data.choice), "Escolha manter ou conceder 1 ponto.");
       if (data.choice === "point") {
+        requireRule(state.servant >= 3, "O Vizir Primordial precisa estar formado.");
         project.used.vizier = true;
         project.points = Math.min(project.terms.goal, project.points + 1);
         refreshProgress(state, project);
       }
     } else if (record.type === "complication") {
       if (data.choice === "reroll") {
+        requireRule(state.servant >= 2, "O Acólito Elemental precisa estar formado.");
         project.used.acolyte = true;
         const second = await nativeRoll("1d6", actor, "Acólito Elemental");
         task(state, "chooseComplication", "Escolha o resultado da complicação.", project.id,
@@ -730,8 +780,23 @@ export const actions = {
     await announce(actor, `${infusion.name} liberada por ${infusion.gear}. Use CD ${infusion.dc ?? "da ficha"} e ataque ${infusion.attack ?? "da ficha"} do criador. O aliado mantém a concentração, quando aplicável.`);
   },
 
-  async admin({ actor, state, data, user }) {
+  async admin(ctx) {
+    const { actor, state, data, user } = ctx;
     gmOnly(user);
+    if (data.kind === "undoUpgrade" || data.kind === "deleteLab") {
+      const journal = labJournal(actor);
+      requireRule(journal && journal.id === data.journalId, "O registro do laboratório mudou. Abra a ação novamente.");
+      if (data.kind === "deleteLab") {
+        requireRule(data.confirm === true, "Confirme a exclusão definitiva do laboratório.");
+        expireGrant(ctx, actor, state.prototypeGrant);
+        if (state.infusion) expireGrant(ctx, game.actors.get(state.infusion.allyId), state.infusion.grantId);
+        return { deleteJournal: journal };
+      }
+      const upgrade = reversibleUpgrades(state).find(entry => entry.id === data.upgrade);
+      requireRule(upgrade, "Esse upgrade já foi desfeito ou mudou de estado. Abra a ação novamente.");
+      undoUpgrade(ctx, upgrade);
+      return;
+    }
     if (data.kind === "destroy") {
       live(state);
       state.destroyed = true;

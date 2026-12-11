@@ -175,6 +175,7 @@ try {
   await player.selectOption("select[name=userId]", await playerOption.getAttribute("value"));
   await player.click("button[name=join]");
   await player.waitForFunction(() => window.game?.ready && game.modules.get("laboratorio-arcano")?.api);
+  await testAdministration(page, player);
   await player.evaluate(async actorId => {
     const api = game.modules.get("laboratorio-arcano").api;
     await api.open(game.actors.get(actorId));
@@ -315,6 +316,7 @@ try {
     spell: "Centelha de Ensaio", type: "spell", activity: "save", activityName: "Salvaguarda do teste",
     damage: true, status: "completed"
   });
+
   assert.deepEqual(consoleErrors, []);
   assert.deepEqual(errors, []);
   console.log("Foundry, dnd5e, Plutonium, Casa Bancária e Laboratório Arcano carregados.");
@@ -323,4 +325,91 @@ try {
   server.kill();
   if (server.exitCode === null) await new Promise(resolve => server.once("close", resolve));
   if (!process.env.ARCANO_TEST_KEEP) fs.rmSync(dir, { recursive: true, force: true });
+}
+
+async function testAdministration(page, player) {
+  const adminLab = await page.evaluate(async () => {
+    await foundry.nue.Tour.activeTour?.exit();
+    const { command, labJournal, readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    const actor = await Actor.implementation.create({
+      name: "Administradora", type: "character", system: { currency: { gp: 6250 } },
+      ownership: { [game.users.find(user => user.name === "Aprendiz").id]: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER }
+    });
+    await command(actor, "build", { kind: "tier", confirmSite: true, site: "Lâmpada de teste" });
+    await command(actor, "rest");
+    const [component, vessel] = await actor.createEmbeddedDocuments("Item", [
+      { name: "Grimório para Instalação", type: "loot", system: { quantity: 1 } },
+      { name: "Lâmpada do laboratório", type: "loot", system: { quantity: 1 } }
+    ]);
+    const build = kind => command(actor, "build", { kind, itemId: component.id, first: "evo", second: "abj" });
+    const labId = labJournal(actor).id;
+    const undo = upgrade => command(actor, "admin", { kind: "undoUpgrade", journalId: labId, upgrade });
+    await build("tier");
+    await undo("work:tier:2");
+    if (readLab(actor).works.length || actor.system.currency.gp !== 5000) throw new Error("A obra cancelada não foi estornada.");
+    await build("tier");
+    for (let i = 0; i < 3; i++) await command(actor, "rest");
+    await build("vault");
+    await command(actor, "rest");
+    const dependency = await undo("tier:2").then(() => "", error => error.message);
+    if (!dependency.includes("Desfaça primeiro")) throw new Error("O tier foi reduzido com upgrade dependente.");
+    await undo("vault");
+    await undo("tier:2");
+    if (readLab(actor).tier !== 1 || actor.system.currency.gp !== 5000) throw new Error("O tier concluído não foi estornado.");
+    await build("archmage");
+    await command(actor, "rest");
+    const spell = await Item.implementation.create({ name: "Magia permanente", type: "spell" });
+    const [grant] = await actor.createEmbeddedDocuments("Item", [{
+      name: "Protótipo temporário para o teste de exclusão", type: "loot",
+      flags: { "laboratorio-arcano": { grant: { active: true, creatorId: actor.id } } }
+    }]);
+    const journal = labJournal(actor);
+    const state = readLab(actor);
+    state.prototypeGrant = grant.id;
+    state.projects.example = { status: "completed", itemId: spell.id };
+    state.grim.example = { itemId: spell.id };
+    await journal.setFlag("laboratorio-arcano", "lab", JSON.stringify(state));
+    await game.modules.get("laboratorio-arcano").api.open(actor);
+    return { actorId: actor.id, labId, componentId: component.id, vesselId: vessel.id, grantId: grant.id, spellId: spell.id };
+  });
+  const { actorId } = adminLab;
+  await player.waitForFunction(actorId => game.actors.has(actorId), actorId);
+  const playerDenied = await player.evaluate(async ([actorId, labId]) => {
+    const { command } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    const actor = game.actors.get(actorId);
+    return Promise.all([
+      command(actor, "admin", { kind: "undoUpgrade", journalId: labId, upgrade: "archmage" }),
+      command(actor, "admin", { kind: "deleteLab", journalId: labId, confirm: true })
+    ].map(promise => promise.then(() => "", error => error.message)));
+  }, [actorId, adminLab.labId]);
+  assert.ok(playerDenied.every(message => message.includes("depende do mestre")));
+
+  const gmLab = page.locator(".laboratorio-arcano").filter({ has: page.locator("[data-id=undoUpgrade]") });
+  await gmLab.getByRole("button", { name: "Desfazer upgrade" }).click();
+  const undoDialog = page.locator("dialog").filter({ hasText: "Desfazer upgrade" });
+  await undoDialog.getByLabel("Upgrade").selectOption("archmage");
+  await undoDialog.getByRole("button", { name: "Confirmar" }).click();
+  await page.waitForFunction(async ([actorId, componentId]) => {
+    const { readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    const actor = game.actors.get(actorId);
+    return actor.items.get(componentId)?.system.quantity === 1 && actor.system.currency.gp === 5000 && !readLab(actor).modules.archmage;
+  }, [actorId, adminLab.componentId]);
+
+  const labWithDelete = page.locator(".laboratorio-arcano").filter({ hasText: "Administradora" });
+  await labWithDelete.getByRole("button", { name: "Excluir laboratório" }).click();
+  const deleteDialog = page.locator("dialog").filter({ hasText: "Excluir laboratório" });
+  await deleteDialog.getByRole("button", { name: "Cancelar" }).click();
+  await labWithDelete.getByRole("button", { name: "Excluir laboratório" }).click();
+  await deleteDialog.getByLabel("Confirmo a exclusão definitiva do laboratório").check();
+  await deleteDialog.getByRole("button", { name: "Confirmar" }).click();
+  await page.waitForFunction(async ([actorId, { labId, vesselId, grantId, spellId }]) => {
+    const { readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    const actor = game.actors.get(actorId);
+    const state = readLab(actor);
+    return !game.journal.has(labId) && state.tier === 0 && !state.destroyed && !Object.keys(state.projects).length &&
+      actor.items.has(vesselId) && game.items.has(spellId) && actor.items.get(grantId)?.getFlag("laboratorio-arcano", "grant.active") === false;
+  }, [actorId, adminLab]);
+  await player.waitForFunction(labId => !game.journal.has(labId), adminLab.labId);
+  await labWithDelete.locator("[data-action=close]").click();
+  console.log("Upgrades revertidos e laboratório excluído pelo mestre, com recipiente e magia permanente preservados.");
 }

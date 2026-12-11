@@ -90,6 +90,7 @@ function updateJournal(journal) {
 
 Hooks.on("createJournalEntry", updateJournal);
 Hooks.on("updateJournalEntry", updateJournal);
+Hooks.on("deleteJournalEntry", updateJournal);
 Hooks.on("createJournalEntryPage", page => {
   if (page.parent?.getFlag(ID, "campaignLists")) dnd5e.registry.spellLists.register(page.uuid);
 });
