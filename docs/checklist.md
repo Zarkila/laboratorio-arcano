@@ -43,7 +43,7 @@ A numeração abaixo é a numeração impressa no PDF. A página de capa precede
 
 - Ações do dnd5e que precisam de um item específico da ficha dependem de o item existir no personagem que vai conjurar. Para fórmulas vindas de outra ficha, o mestre pode precisar apontar o recurso correspondente no editor visual da Activity.
 - Uma Activity nativa de cura possui uma parcela. Para cura e PV temporários separados, use atividades de cura distintas.
-- Gatilhos personalizados sem suporte nativo ficam na descrição como resolução manual. Condições, regiões e efeitos com suporte podem ser vinculados a Activities.
+- Escolhas personalizadas de conjuração, duração, alcance e alvos usam os campos de condição ou descrição do dnd5e. Use **Resolução manual** para detalhar como a mesa aplica esses efeitos. Áreas personalizadas são incluídas na descrição do item para resolução manual. Condições, regiões e efeitos com suporte podem ser vinculados a Activities.
 - A aparência e o comportamento narrativo do Servo, da Mente Arcana e de entidades não exigem tokens autônomos. O painel registra os usos mecânicos.
 - O Foundry identifica uma lista conhecida por registro nativo. Se o Plutonium não registrou uma subclasse ou uma versão antiga não tem os metadados, a confirmação de tradição fica com o mestre.
 - A janela usa falta de acesso contínuo e duração limitada como entrada da mesa. O mundo não deduz a localização do personagem ou do colaborador pelo mapa.

@@ -19,7 +19,7 @@ export function input(label, path, value, { type = "text", min, max, step, choic
   } else {
     control = `<input ${attr} type="${escape(type)}" value="${escape(value)}" ${type === "checkbox" && value ? "checked" : ""} ${min === undefined ? "" : `min="${min}"`} ${max === undefined ? "" : `max="${max}"`} ${step === undefined ? "" : `step="${step}"`} placeholder="${escape(placeholder)}">`;
   }
-  return `<label class="la-field"><span>${escape(label)}</span>${control}</label>`;
+  return `<label class="la-field ${type === "checkbox" ? "la-check" : ""}"><span>${escape(label)}</span>${control}</label>`;
 }
 
 export function choices(config, extra = {}) {

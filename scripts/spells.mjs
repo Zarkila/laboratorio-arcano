@@ -5,6 +5,31 @@ const COMPONENTS = { vocal: "Verbal", somatic: "Somático", material: "Material"
 const SECTIONS = { identity: "Identidade", casting: "Conjuração e alvos", activity: "Atividades e efeitos", preview: "Prévia", drafts: "Rascunhos" };
 const SPELL_TEMPLATES = { attack: "Ataque", save: "Salvaguarda", area: "Dano em área", heal: "Cura", condition: "Condição", utility: "Utilidade" };
 
+const CUSTOM = "__custom";
+
+function preset(label, path, value, options, { number = false } = {}) {
+  const current = String(value ?? "");
+  const custom = !Object.hasOwn(options, current);
+  return '<div class="la-preset" data-preset="' + escape(path) + '">'
+    + input(label, "", custom ? CUSTOM : current, { choices: { ...options, [CUSTOM]: "Personalizar…" } })
+    + '<div data-custom ' + (custom ? "" : "hidden") + '>'
+    + input(label + " personalizado", path, custom ? current : "", number ? { type: "number", min: 0 } : {})
+    + '</div></div>';
+}
+
+const counts = { "": "Sem quantidade definida", 1: "1", 2: "2", 3: "3", 4: "4", 5: "5", 6: "6", 10: "10" };
+const distances = Object.fromEntries([5, 10, 15, 20, 30, 60, 90, 120, 150, 300].map(value => [value, String(value)]));
+
+function knownChoice(label, path, value, options) {
+  return input(label, path, value, {
+    choices: Object.hasOwn(options, value) ? options : { ...options, [value]: value || "—" }
+  });
+}
+
+function listKey(text) {
+  return text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("pt-BR");
+}
+
 export function spellLists(item) {
   const flags = item.flags?.[ID] ?? {};
   return [...new Set([
@@ -137,6 +162,21 @@ export class SpellCreator extends ArcaneWindow {
 
   _onRender(context, options) {
     super._onRender(context, options);
+    const listSearch = this.element.querySelector("[data-list-search]");
+    listSearch?.addEventListener("input", () => {
+      const query = listKey(listSearch.value.trim());
+      let matches = 0;
+      for (const group of this.element.querySelectorAll("[data-list-group]")) {
+        let groupMatches = 0;
+        for (const option of group.querySelectorAll(".la-list-option")) {
+          option.hidden = !listKey(option.textContent.trim()).includes(query);
+          if (!option.hidden) groupMatches++;
+        }
+        group.hidden = groupMatches === 0;
+        matches += groupMatches;
+      }
+      this.element.querySelector("[data-list-empty]").hidden = matches > 0;
+    });
     const editor = this.element.querySelector(".la-editor");
     editor?.addEventListener("paste", event => {
       event.preventDefault();
@@ -147,18 +187,46 @@ export class SpellCreator extends ArcaneWindow {
   }
 
   async changed(control) {
-    if (control.hasAttribute("data-list")) {
-      const selected = readControl(control);
-      const known = new Set(Array.from(control.options, option => option.value));
-      const manual = (this.flags.lists ?? []).filter(value => !known.has(value));
-      const lists = [...selected, ...manual];
-      this.item.updateSource({ [`flags.${ID}.lists`]: lists });
-      this.element.querySelector(`[data-field="flags.${ID}.lists"]`).value = lists.join(", ");
+    const presetGroup = control.closest("[data-preset]");
+    if (presetGroup && control.tagName === "SELECT") {
+      const custom = presetGroup.querySelector("[data-custom]");
+      const field = custom.querySelector("input");
+      const isCustom = control.value === CUSTOM;
+      custom.hidden = !isCustom;
+      if (isCustom) field.focus();
+      const value = isCustom ? readControl(field) : field.type === "number"
+        ? (control.value === "" ? null : Number(control.value)) : control.value;
+      this.item.updateSource({ [presetGroup.dataset.preset]: value });
+      return;
+    }
+
+    if (control.matches("[data-list-option], [data-list-extra]")) {
+      const options = Array.from(this.element.querySelectorAll("[data-list-option]"));
+      const extra = this.element.querySelector("[data-list-extra]");
+      const additional = [...new Set(extra.value.split(",").map(value => value.trim()).filter(Boolean))];
+      const known = new Set(options.map(option => option.value));
+      for (const option of options) {
+        if (additional.includes(option.value)) option.checked = true;
+      }
+      const unknown = additional.filter(value => !known.has(value));
+      const selected = options.filter(option => option.checked);
+      this.item.updateSource({ [`flags.${ID}.lists`]: [...selected.map(option => option.value), ...unknown] });
+      extra.value = unknown.join(", ");
+      this.element.querySelector("[data-list-count]").textContent = `${selected.length + unknown.length} selecionada(s)`;
       return;
     }
     const path = control.dataset.field;
     if (!path) return;
-    let value = readControl(control);
+    const value = readControl(control);
+    if (path === "system.target.template.type") {
+      this.item.updateSource({
+        [path]: value === CUSTOM ? "" : value,
+        [`flags.${ID}.customArea`]: value === CUSTOM ? this.flags.customArea ?? "" : null
+      });
+      await this.render();
+      if (value === CUSTOM) this.element.querySelector("[data-area-description] input").focus();
+      return;
+    }
     if (path.startsWith("property.")) {
       const props = new Set(this.item.system.properties);
       const key = path.slice(9);
@@ -166,10 +234,9 @@ export class SpellCreator extends ArcaneWindow {
       else props.delete(key);
       this.item.updateSource({ "system.properties": Array.from(props) });
     } else {
-      if (path.endsWith(".lists")) value = [...new Set(value.split(",").map(x => x.trim()).filter(Boolean))];
       this.item.updateSource({ [path]: value });
     }
-    if (["property.material", "system.target.template.type", "system.range.units"].includes(path)) {
+    if (["property.material", "system.activation.type", "system.duration.units", "system.range.units"].includes(path)) {
       this.captureDescription();
       await this.render();
     }
@@ -214,7 +281,7 @@ export class SpellCreator extends ArcaneWindow {
         if (!original) return;
         source = spellSource(original);
         source.flags ??= {};
-        source.flags[ID] = { lists: spellLists(original), manual: source.flags[ID]?.manual ?? "" };
+        source.flags[ID] = { ...source.flags[ID], lists: spellLists(original), manual: source.flags[ID]?.manual ?? "" };
       }
       this.draftId = uid();
       this.setSource(source);
@@ -315,6 +382,19 @@ export class SpellCreator extends ArcaneWindow {
   identity() {
     const system = this.item.system;
     const listNames = (dnd5e.registry.spellLists.options ?? []).filter(o => ["class", "subclass"].includes(o.type));
+    const selected = new Set(this.flags.lists ?? []);
+    const known = new Set(listNames.map(option => option.value));
+    const extra = [...selected].filter(value => !known.has(value));
+    const groups = [["class", "Classes"], ["subclass", "Subclasses"]].map(([type, label]) => {
+      const options = listNames.filter(option => option.type === type)
+        .sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+      if (!options.length) return "";
+      return `<div data-list-group><h4>${label}</h4><div class="la-list-grid">
+        ${options.map(option => `<label class="la-list-option">
+          <input type="checkbox" data-list-option value="${escape(option.value)}" ${selected.has(option.value) ? "checked" : ""}>
+          <span>${escape(option.label)}</span>
+        </label>`).join("")}</div></div>`;
+    }).join("");
     return `<div class="la-grid">
       ${input("Nome", "name", this.item.name)}
       ${input("Ícone", "img", this.item.img)}${button("Escolher imagem", "icon")}
@@ -323,11 +403,18 @@ export class SpellCreator extends ArcaneWindow {
       ${input("Método de conjuração", "system.method", system.method, { choices: choices(CONFIG.DND5E.spellcasting, { "": "Padrão da ficha" }) })}
       ${input("Atributo de conjuração", "system.ability", system.ability, { choices: choices(CONFIG.DND5E.abilities, { "": "Padrão da ficha" }) })}
       </div>
-      <fieldset><legend>Listas de classe ou subclasse</legend>
-      <label class="la-field"><span>Listas da magia</span><select multiple size="5" data-list>
-        ${listNames.map(o => `<option value="${escape(o.value)}" ${this.flags.lists?.includes(o.value) ? "selected" : ""}>${escape(o.label)}</option>`).join("")}
-      </select></label>
-      ${input("Identificadores selecionados ou adicionais, separados por vírgula", `flags.${ID}.lists`, this.flags.lists?.join(", "))}
+      <fieldset class="la-spell-lists"><legend>Listas de magias</legend>
+        <div class="la-list-tools">
+          <label class="la-field"><span>Buscar classe ou subclasse</span><input type="search" data-list-search></label>
+          <output data-list-count aria-live="polite">${selected.size} selecionada(s)</output>
+        </div>
+        ${groups}
+        <p data-list-empty ${listNames.length ? "hidden" : ""}>Nenhuma lista encontrada.</p>
+        <details ${extra.length ? "open" : ""}><summary>Adicionar identificadores de outras listas</summary>
+          <label class="la-field"><span>Identificadores separados por vírgula</span>
+            <input type="text" data-list-extra value="${escape(extra.join(", "))}" placeholder="class:nome-da-classe">
+          </label>
+        </details>
       </fieldset>
       <label id="la-description-${this.id}">Descrição da magia</label>
       <div class="la-actions">${button("Negrito", "format", { id: "bold" })}${button("Itálico", "format", { id: "italic" })}${button("Lista", "format", { id: "list" })}</div>
@@ -336,35 +423,67 @@ export class SpellCreator extends ArcaneWindow {
   }
 
   casting() {
-    const system = this.item.system;
+    // The prepared item resolves formulas and clears inactive fields. Edit the stored values.
+    const { activation, duration, range, target } = this.item.toObject().system;
+    const properties = this.item.system.properties;
     const cfg = CONFIG.DND5E;
+    const { affects, template } = target;
     const number = { type: "number", min: 0 };
-    return `<div class="la-grid">
-      ${input("Tempo de conjuração", "system.activation.type", system.activation.type, { choices: choices(cfg.activityActivationTypes) })}
-      ${input("Quantidade de tempo", "system.activation.value", system.activation.value, number)}
-      ${input("Gatilho ou condição", "system.activation.condition", system.activation.condition)}
-      ${input("Duração", "system.duration.units", system.duration.units, { choices: choices(cfg.timePeriods) })}
-      ${input("Quantidade da duração", "system.duration.value", system.duration.value)}
-      ${input("Condição de duração especial", "system.duration.special", system.duration.special)}
-      ${input("Alcance", "system.range.units", system.range.units, { choices: choices({ ...cfg.rangeTypes, ...cfg.distanceUnits }) })}
-      ${system.range.units in cfg.movementUnits ? input("Distância", "system.range.value", system.range.value) : ""}
-      ${input("Alcance especial", "system.range.special", system.range.special)}
-      ${input("Tipo de alvo", "system.target.affects.type", system.target.affects.type, { choices: choices(cfg.individualTargetTypes, {"": "—"}) })}
-      ${input("Quantidade de alvos", "system.target.affects.count", system.target.affects.count)}
-      ${input("Alvos especiais", "system.target.affects.special", system.target.affects.special)}
-      ${input("Escolher alvos na área", "system.target.affects.choice", system.target.affects.choice, { type: "checkbox" })}
-      ${input("Formato de área", "system.target.template.type", system.target.template.type, { choices: choices(cfg.areaTargetTypes, {"": "Sem área"}) })}
-      ${system.target.template.type ? [
-        input("Tamanho", "system.target.template.size", system.target.template.size),
-        input("Largura", "system.target.template.width", system.target.template.width),
-        input("Altura", "system.target.template.height", system.target.template.height),
-        input("Quantidade de áreas", "system.target.template.count", system.target.template.count),
-        input("Unidade", "system.target.template.units", system.target.template.units, { choices: choices(cfg.distanceUnits) }),
-        input("Áreas contíguas", "system.target.template.contiguous", system.target.template.contiguous, { type: "checkbox" }),
-        input("Área estacionária", "system.target.template.stationary", system.target.template.stationary, { type: "checkbox" })
+    const distance = { "": "Sem medida definida", ...distances };
+    const condition = (label, path, value, empty, examples) => preset(label, path, value, {
+      "": empty, ...Object.fromEntries(examples.map(example => [example, example]))
+    });
+    const customArea = this.flags.customArea;
+    const activationType = { ...choices(cfg.activityActivationTypes), special: "Tempo personalizado" };
+    const durationUnits = { ...choices(cfg.timePeriods), spec: "Duração personalizada" };
+    const rangeUnits = { ...choices(cfg.distanceUnits), spec: "Alcance personalizado" };
+    return `<fieldset><legend>Conjuração</legend><div class="la-grid">
+      ${knownChoice("Tempo de conjuração", "system.activation.type", activation.type, activationType)}
+      ${cfg.activityActivationTypes[activation.type]?.scalar ? preset("Quantidade de tempo", "system.activation.value", activation.value,
+        { "": "Padrão do sistema", 1: "1", 5: "5", 10: "10", 30: "30", 60: "60" }, { number: true }) : ""}
+      ${condition(activation.type === "special" ? "Tempo ou condição personalizada" : "Gatilho ou condição",
+        "system.activation.condition", activation.condition, "Sem gatilho", [
+          "Quando você sofre dano", "Quando uma criatura que você vê conjura uma magia",
+          "Quando uma criatura entra no alcance", "Quando uma criatura que você vê faz um ataque"
+        ])}
+      </div></fieldset>
+      <fieldset><legend>Duração</legend><div class="la-grid">
+      ${knownChoice("Duração", "system.duration.units", duration.units, durationUnits)}
+      ${Object.hasOwn(cfg.scalarTimePeriods, duration.units) ? preset("Quantidade da duração", "system.duration.value", duration.value,
+        { "": "Sem quantidade definida", 1: "1", 8: "8", 10: "10", 24: "24", 30: "30", 60: "60" }) : ""}
+      ${duration.units === "spec" || duration.special ? condition("Condição de duração", "system.duration.special", duration.special,
+        "Sem condição", ["Até o fim do seu próximo turno", "Até o início do seu próximo turno", "Até ser dissipada ou acionada"]) : ""}
+      </div></fieldset>
+      <fieldset><legend>Alcance e alvos</legend><div class="la-grid">
+      ${knownChoice("Alcance", "system.range.units", range.units, rangeUnits)}
+      ${Object.hasOwn(cfg.movementUnits, range.units) ? preset("Distância", "system.range.value", range.value, distance) : ""}
+      ${range.units === "spec" || range.special ? condition("Detalhes do alcance", "system.range.special", range.special, "Sem detalhes",
+        ["Até onde você puder ver", "No mesmo plano de existência", "A partir de um ponto que você escolher"]) : ""}
+      ${knownChoice("Tipo de alvo", "system.target.affects.type", affects.type,
+        { "": "Sem alvo definido", ...choices(cfg.individualTargetTypes), any: "Qualquer tipo ou alvo personalizado" })}
+      ${preset("Quantidade de alvos", "system.target.affects.count", affects.count, counts)}
+      ${condition("Detalhes dos alvos", "system.target.affects.special", affects.special, "Sem restrição adicional",
+        ["Uma criatura que você possa ver", "Criaturas à sua escolha", "Somente criaturas voluntárias", "Um objeto que não esteja sendo vestido nem carregado"])}
+      </div></fieldset>
+      <fieldset><legend>Área de efeito</legend><div class="la-grid">
+      ${knownChoice("Formato de área", "system.target.template.type", customArea == null ? template.type : CUSTOM,
+        { "": "Sem área", ...choices(cfg.areaTargetTypes), [CUSTOM]: "Área personalizada" })}
+      ${customArea != null ? `<div data-area-description>${input("Descrição da área personalizada", `flags.${ID}.customArea`, customArea)}
+        <p class="la-muted">A mesa aplica essa área manualmente.</p></div>` : ""}
+      ${template.type ? [
+        preset("Tamanho", "system.target.template.size", template.size, distance),
+        preset("Largura", "system.target.template.width", template.width, distance),
+        preset("Altura", "system.target.template.height", template.height, distance),
+        preset("Quantidade de áreas", "system.target.template.count", template.count, counts),
+        knownChoice("Unidade da área", "system.target.template.units", template.units, choices(cfg.movementUnits)),
+        input("Escolher alvos na área", "system.target.affects.choice", affects.choice, { type: "checkbox" }),
+        input("Áreas contíguas", "system.target.template.contiguous", template.contiguous, { type: "checkbox" }),
+        input("Área estacionária", "system.target.template.stationary", template.stationary, { type: "checkbox" })
       ].join("") : ""}
-      </div><fieldset><legend>Componentes e propriedades</legend><div class="la-grid">${Object.entries(COMPONENTS).map(([key, label]) => input(label, `property.${key}`, system.properties.has(key), { type: "checkbox" })).join("")}
-      ${system.properties.has("material") ? [
+      </div></fieldset>
+      <fieldset><legend>Componentes e propriedades</legend><div class="la-grid">
+      ${Object.entries(COMPONENTS).map(([key, label]) => input(label, `property.${key}`, properties.has(key), { type: "checkbox" })).join("")}
+      ${properties.has("material") ? [
         input("Descrição dos materiais", "system.materials.value", system.materials.value),
         input("Custo em po", "system.materials.cost", system.materials.cost, { ...number, step: ".01" }),
         input("Material consumido", "system.materials.consumed", system.materials.consumed, { type: "checkbox" }),
@@ -391,18 +510,27 @@ export class SpellCreator extends ArcaneWindow {
       .map(([id, draft]) => `<article class="la-card"><h3>${escape(draft.source.name || "Rascunho sem nome")}</h3><div class="la-actions">${button("Abrir", "load", { id })}${button("Excluir", "deleteDraft", { id })}</div></article>`).join("") || "<p>Nenhum rascunho salvo.</p>";
     if (this.tab === "preview") {
       const labels = this.item.labels;
+      const { activation, duration, range, target } = system;
+      const details = [
+        ["Gatilho ou condição", activation.condition], ["Condição de duração", duration.special],
+        ["Detalhes do alcance", range.special], ["Detalhes dos alvos", target.affects.special],
+        ["Área personalizada · resolução manual", this.flags.customArea]
+      ].filter(([, value]) => value);
       section = `<article class="la-card la-preview"><img src="${escape(this.item.img)}" alt=""><h2>${escape(this.item.name || "Magia sem nome")}</h2>
         <p><em>${escape([labels.school, labels.level, ...(this.flags.lists ?? []).map(value =>
           dnd5e.registry.spellLists.options.find(o => o.value === value)?.label ?? value)].filter(Boolean).join(" · "))}</em></p>
         ${[["Tempo de conjuração", labels.activation], ["Alcance", labels.range], ["Componentes", labels.components?.full], ["Duração", labels.concentrationDuration ?? labels.duration]].map(([label, value]) => `<p><strong>${label}</strong> ${escape(value?.label ?? value?.simple ?? value ?? "—")}</p>`).join("")}
+        ${details.map(([label, value]) => `<p><strong>${escape(label)}</strong> ${escape(value)}</p>`).join("")}
         ${cleanText(system.description.value)}${this.flags.manual ? `<p><strong>Resolução manual</strong> ${escape(this.flags.manual)}</p>` : ""}</article>
         <details open><summary>Referência de dano do PDF</summary><p>Magias com condições ou controle devem causar menos dano. A tabela é uma referência para o mestre.</p>
         <table><thead><tr><th>Círculo</th><th>Um alvo</th><th>Vários alvos</th></tr></thead><tbody>${BALANCE.map(([one, many], i) => `<tr ${i === system.level ? 'aria-current="true"' : ""}><th>${i || "Truque"}</th><td>${one}</td><td>${many}</td></tr>`).join("")}</tbody></table></details>`;
     }
-    return `${tabs(SECTIONS, this.tab)}<main class="la-content">${section ?? ""}</main>
-      <footer class="la-actions">${button("Novo", "new")}${button("Copiar magia", "model")}${button("Salvar rascunho", "save")}
-      ${this.onSubmit ? button(this.submitLabel, "submit") : game.user.isGM ? button("Gerar magia nativa", "create") : ""}</footer>
-      ${this.tab === "drafts" || this.tab === "identity" ? `<details><summary>Iniciar por um modelo</summary><div class="la-actions">${Object.entries(SPELL_TEMPLATES).map(([key, label]) => button(label, "template", { id: key })).join("")}</div></details>` : ""}`;
+    const templates = `<details><summary>Iniciar por um modelo</summary><div class="la-actions">${Object.entries(SPELL_TEMPLATES)
+      .map(([key, label]) => button(label, "template", { id: key })).join("")}</div></details>`;
+    return `${tabs(SECTIONS, this.tab)}<main class="la-content" aria-label="${SECTIONS[this.tab]}">
+      ${this.tab === "identity" || this.tab === "drafts" ? templates : ""}${section ?? ""}</main>
+      <footer class="la-actions la-footer">${button("Novo", "new")}${button("Copiar magia", "model")}${button("Salvar rascunho", "save")}
+      ${this.onSubmit ? button(this.submitLabel, "submit") : game.user.isGM ? button("Gerar magia nativa", "create") : ""}</footer>`;
   }
 }
 
@@ -416,7 +544,8 @@ export async function createSpell(source, { ownership, id, addToLists = false } 
   if (id && game.items.has(id)) return game.items.get(id);
   if (id) data._id = id;
   if (ownership) data.ownership = ownership;
-  const manual = data.flags?.[ID]?.manual;
+  const { manual, customArea } = data.flags?.[ID] ?? {};
+  if (customArea) data.system.description.value += `<p><strong>Área personalizada · resolução manual</strong> ${escape(customArea)}</p>`;
   if (manual) data.system.description.value += `<p><strong>Resolução manual</strong> ${escape(manual)}</p>`;
   const item = await Item.implementation.create(data, { keepId: Boolean(id) });
   if (addToLists) await addSpellToLists(item);

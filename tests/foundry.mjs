@@ -162,6 +162,7 @@ try {
   assert.deepEqual(initial, { gold: 750, tier: 1, rest: 1, activity: "save", valid: true });
   const playerContext = await browser.newContext({ viewport });
   const player = await playerContext.newPage();
+  player.setDefaultTimeout(20000);
   player.on("pageerror", error => errors.push(String(error)));
   player.on("console", message => {
     if (message.type() === "error" && message.text().includes("laboratorio-arcano")) {
@@ -189,6 +190,69 @@ try {
   await creator.getByLabel("Nome", { exact: true }).fill("Centelha de Ensaio");
   await creator.getByLabel("Círculo", { exact: true }).fill("0");
   await creator.locator(".la-editor").fill("Uma centelha para testar a criação.");
+  const spellList = creator.locator(".la-spell-lists");
+  assert.ok(await spellList.locator("[data-list-option]").count() > 1);
+  const listChoice = spellList.locator("[data-list-option]").first();
+  const listName = await listChoice.locator("..").innerText();
+  const listId = await listChoice.getAttribute("value");
+  await spellList.getByRole("searchbox").fill("sem combinação xyzz");
+  await spellList.getByText("Nenhuma lista encontrada.").waitFor({ state: "visible" });
+  await spellList.getByRole("searchbox").fill(listName.trim());
+  await listChoice.check();
+  await spellList.getByRole("searchbox").clear();
+  assert.ok(await listChoice.isChecked());
+  assert.ok(await listChoice.locator("..").evaluate(row => row.clientHeight >= 25));
+  await spellList.locator("summary").click();
+  await spellList.getByLabel("Identificadores separados por vírgula").fill("class:teste-arcano");
+  await spellList.getByLabel("Identificadores separados por vírgula").press("Tab");
+
+  const casting = player.locator(".laboratorio-arcano").filter({ has: player.locator("[data-field='system.activation.type']") });
+  await creator.getByRole("button", { name: "Conjuração e alvos", exact: true }).click();
+  const native = (scope, path) => scope.locator(`[data-field="${path}"]`);
+  const selectPreset = async (path, value) => casting.locator(`[data-preset="${path}"] select`).selectOption(value);
+  await native(casting, "system.activation.type").selectOption("minute");
+  await selectPreset("system.activation.value", "10");
+  await native(casting, "system.activation.type").selectOption("reaction");
+  await selectPreset("system.activation.condition", "Quando você sofre dano");
+  await selectPreset("system.activation.condition", "__custom");
+  await native(casting, "system.activation.condition").fill("Quando uma runa brilhar");
+  await native(casting, "system.activation.condition").press("Tab");
+  await native(casting, "system.duration.units").selectOption("minute");
+  await selectPreset("system.duration.value", "10");
+  await native(casting, "system.duration.units").selectOption("spec");
+  await selectPreset("system.duration.special", "Até o fim do seu próximo turno");
+  await native(casting, "system.range.units").selectOption("ft");
+  await selectPreset("system.range.value", "30");
+  await selectPreset("system.range.value", "__custom");
+  await native(casting, "system.range.value").fill("15 + 5");
+  await native(casting, "system.range.value").press("Tab");
+  await native(casting, "system.target.affects.type").selectOption("creature");
+  await selectPreset("system.target.affects.count", "__custom");
+  await native(casting, "system.target.affects.count").fill("7");
+  await native(casting, "system.target.affects.count").press("Tab");
+  await selectPreset("system.target.affects.special", "Criaturas à sua escolha");
+  await native(casting, "system.target.template.type").selectOption("sphere");
+  await selectPreset("system.target.template.size", "15");
+  await native(casting, "system.target.template.type").selectOption("__custom");
+  await native(casting, "flags.laboratorio-arcano.customArea").fill("Ao longo das runas da sala");
+  await native(casting, "flags.laboratorio-arcano.customArea").press("Tab");
+  await casting.getByRole("button", { name: "Prévia", exact: true }).click();
+  const preview = player.locator(".laboratorio-arcano").filter({ has: player.locator(".la-preview") });
+  await preview.getByText("Quando uma runa brilhar", { exact: false }).waitFor({ state: "visible" });
+  await preview.getByText("Ao longo das runas da sala", { exact: false }).waitFor({ state: "visible" });
+  await preview.getByRole("button", { name: "Salvar rascunho", exact: true }).click();
+  await preview.getByRole("button", { name: "Rascunhos", exact: true }).click();
+  const draft = player.locator(".laboratorio-arcano article").filter({ hasText: "Centelha de Ensaio" });
+  await draft.getByRole("button", { name: "Abrir", exact: true }).click();
+  assert.ok(await listChoice.isChecked());
+  assert.equal(await spellList.getByLabel("Identificadores separados por vírgula").inputValue(), "class:teste-arcano");
+  await creator.getByRole("button", { name: "Conjuração e alvos", exact: true }).click();
+  assert.equal(await native(casting, "system.range.value").inputValue(), "15 + 5");
+  assert.equal(await native(casting, "system.target.affects.count").inputValue(), "7");
+  assert.equal(await native(casting, "flags.laboratorio-arcano.customArea").inputValue(), "Ao longo das runas da sala");
+  await casting.getByRole("button", { name: "Identidade", exact: true }).click();
+  console.log("Listas, seletores e valores personalizados preservados no rascunho.");
+
   const currentCreator = player.locator(".laboratorio-arcano").filter({ has: player.locator("[data-do=addActivity]") });
   await creator.getByRole("button", { name: "Atividades e efeitos", exact: true }).click();
   await currentCreator.getByRole("button", { name: "Editar", exact: true }).click();
@@ -201,13 +265,23 @@ try {
   console.log("Editor nativo de Activity abriu para o jogador.");
   await currentCreator.getByRole("button", { name: "Enviar ao mestre" }).click();
   await player.waitForFunction(() => document.body.textContent.includes("Aguardando o mestre"));
-  const projectId = await page.evaluate(async actorId => {
+  const projectId = await page.evaluate(async ([actorId, listId]) => {
     const { command, readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
     const actor = game.actors.get(actorId);
     const project = Object.values(readLab(actor).projects).find(p => p.source.name === "Centelha de Ensaio");
+    const { system, flags } = project.source;
+    if (system.activation.type !== "reaction" || system.activation.condition !== "Quando uma runa brilhar"
+      || system.duration.units !== "spec" || system.duration.special !== "Até o fim do seu próximo turno"
+      || system.range.units !== "ft" || system.range.value !== "15 + 5"
+      || system.target.affects.type !== "creature" || system.target.affects.count !== "7"
+      || system.target.affects.special !== "Criaturas à sua escolha"
+      || !flags["laboratorio-arcano"].lists.includes(listId)
+      || !flags["laboratorio-arcano"].lists.includes("class:teste-arcano")) {
+      throw new Error("A proposta não preservou os campos escolhidos no Criador.");
+    }
     await command(actor, "review", { projectId: project.id, decision: "approve", tradition: "own" });
     return project.id;
-  }, actorId);
+  }, [actorId, listId]);
   await player.evaluate(async ([actorId, projectId]) => {
     const { command } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
     await command(game.actors.get(actorId), "start", { projectId });
@@ -225,6 +299,9 @@ try {
     await command(actor, "finish", { projectId });
     const spell = game.items.get(readLab(actor).grim[projectId].itemId);
     await command(actor, "swap", { projectId, priorId: actor.itemTypes.spell.find(spell => spell.name === "Truque Inicial").id });
+    if (!spell.system.description.value.includes("Ao longo das runas da sala")) {
+      throw new Error("A descrição do item nativo perdeu a área personalizada.");
+    }
     const owned = actor.itemTypes.spell.find(item => item.name === spell.name);
     const native = owned.system.activities.contents[0];
     const damage = await native.rollDamage({}, { configure: false }, { create: false });

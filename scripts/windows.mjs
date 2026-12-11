@@ -297,13 +297,15 @@ export class LabWindow extends ArcaneWindow {
       return card(project.source.name, `<p>${escape(stateLabel(project.status))} · ${project.level || "Truque"} · ${project.creation ? "Criação" : "Pesquisa"}${project.special ? " especial" : ""}</p>`
         + info + (project.note ? rule(project.note) : "") + row(...actions));
     }).join("");
-    return row(button("Criar proposta", "creator"), button("Pesquisar magia existente", "existing"), game.user.isGM ? button("Criador avulso", "standalone") : "")
+    return `<div class="la-section-heading"><h2>Pesquisa de magias</h2>
+        ${row(button("Criar proposta", "creator"), button("Pesquisar magia existente", "existing"), game.user.isGM ? button("Criador avulso", "standalone") : "")}
+      </div>`
       + `<p>${rest ? `Descanso ${state.rounds} · ${rest.closed ? "Oportunidade encerrada" : rest.personal ? "Turno normal utilizado" : "Oportunidade aberta"}` : "Aguardando descanso longo."}</p>`
       + (rest && !rest.closed ? row(button("Realizar turno", "turn", { id: "normal", disabled: Boolean(!state.active || rest.personal || state.destroyed) }),
         state.modules.dream ? button("Usar o Altar", "turn", { id: "dream", disabled: Boolean(!state.active || rest.dream) }) : "",
         state.automatonJammed ? button("Reparar Autômato", "turn", { id: "repair", disabled: rest.personal }) : "",
         button("Encerrar oportunidade", "close")) : "")
-      + projects
+      + (projects || "<p>Nenhum projeto de pesquisa registrado.</p>")
       + `<details><summary>Regras e custos de pesquisa</summary>${rule(RULES.research)}${rule(RULES.create)}${rule(RULES.special)}
         <p>Fora da lista, pesquisa de magia existente exige aprovação do mestre e custa o dobro. Regime especial usa o custo de criação mais catalisadores de 30% e pergaminhos de 10% cada, calculados sobre a base da tabela.</p>
         <table><thead><tr><th>Círculo</th><th>Pontos base</th><th>Custo base</th></tr></thead><tbody>${RESEARCH.map(([points, cost], i) => `<tr><th>${i || "Truque"}</th><td>${points}</td><td>${po(cost)}</td></tr>`).join("")}</tbody></table>
@@ -351,7 +353,7 @@ export class LabWindow extends ArcaneWindow {
       )).join("") || rule("Encomende ensaios na pesquisa especial. Solicite transcrições e encomendas no Grimório."),
       log: () => state.history.map(record => `<p>${escape(new Date(record.date).toLocaleString("pt-BR"))} · ${escape(record.description)}</p>`).join("") || "<p>Nenhum evento registrado.</p>"
     };
-    return `${tabs(sections, this.tab)}<main class="la-content">${render[this.tab]()}</main>
+    return `${tabs(sections, this.tab)}<main class="la-content" aria-label="${sections[this.tab]}">${render[this.tab]()}</main>
       ${game.user.isGM ? row(button("Painel do mestre", "gm")) : ""}`;
   }
 }

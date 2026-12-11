@@ -22,3 +22,74 @@
 .laboratorio-arcano .la-muted { opacity: .78; }
 .laboratorio-arcano .la-rule { margin: .55rem 0; padding-left: .6rem; border-left: 3px solid var(--la-accent); }
 .laboratorio-arcano progress { width: min(18rem,100%); }
+
+.laboratorio-arcano {
+  --la-accent-surface: color-mix(in srgb, var(--la-accent) 24%, var(--la-surface));
+}
+.laboratorio-arcano .la-body { min-width: 0; }
+.laboratorio-arcano .la-content { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.laboratorio-arcano .la-tabs, .laboratorio-arcano .la-footer { flex: 0 0 auto; }
+.laboratorio-arcano .la-tabs { align-items: stretch; }
+.laboratorio-arcano .la-tabs button { min-height: 2.2rem; }
+.laboratorio-arcano .la-tabs button[aria-pressed="true"],
+.laboratorio-arcano :is([data-do="creator"], [data-do="submit"], [data-do="create"]) {
+  background: var(--la-accent-surface);
+  border-color: var(--la-accent);
+  font-weight: 700;
+}
+.laboratorio-arcano :is(button, input, select, textarea, summary, [contenteditable]):focus-visible {
+  outline: 2px solid var(--la-accent);
+  outline-offset: 2px;
+}
+.laboratorio-arcano .la-footer {
+  border-top: 1px solid var(--la-border);
+  padding: .65rem .4rem .25rem;
+}
+.laboratorio-arcano .la-footer :is([data-do="submit"], [data-do="create"]) { margin-inline-start: auto; }
+.laboratorio-arcano .la-section-heading { display: grid; gap: .65rem; margin: .3rem 0 .9rem; }
+.laboratorio-arcano .la-section-heading h2 { margin: 0; }
+.laboratorio-arcano .la-content fieldset {
+  min-inline-size: 0;
+  padding: .7rem;
+  margin: 0 0 .8rem;
+  border: 1px solid var(--la-border);
+  border-radius: 6px;
+}
+.laboratorio-arcano .la-content legend { padding-inline: .35rem; font-weight: 700; }
+.laboratorio-arcano .la-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .55rem .8rem; }
+.laboratorio-arcano .la-field > span { font-weight: 600; }
+.laboratorio-arcano .la-field.la-check { display: flex; align-items: center; gap: .45rem; }
+.laboratorio-arcano .la-check input { order: -1; flex: 0 0 auto; }
+.laboratorio-arcano .la-list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .4rem .85rem;
+  margin-bottom: .6rem;
+}
+.laboratorio-arcano .la-list-tools label { flex: 1 1 15rem; }
+.laboratorio-arcano .la-list-tools output { padding-block: .45rem; }
+.laboratorio-arcano [data-list-group] { margin-bottom: .8rem; }
+.laboratorio-arcano [data-list-group] h4 { margin: 0 0 .35rem; }
+.laboratorio-arcano .la-list-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .35rem;
+}
+.laboratorio-arcano .la-list-option {
+  display: flex;
+  align-items: start;
+  gap: .45rem;
+  min-height: 2.35rem;
+  padding: .45rem .55rem;
+  border: 1px solid var(--la-border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.laboratorio-arcano .la-list-option input { flex: 0 0 auto; margin: .08rem 0 0; }
+.laboratorio-arcano .la-list-option:has(:checked) {
+  background: var(--la-accent-surface);
+  border-color: var(--la-accent);
+}
+.laboratorio-arcano .la-list-option[hidden] { display: none; }
+.laboratorio-arcano .la-spell-lists details { margin: 0; }
