@@ -1,0 +1,24 @@
+.laboratorio-arcano {
+  --la-accent: #975fe2;
+  --la-surface: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+  --la-border: color-mix(in srgb, var(--color-text-primary) 18%, transparent);
+}
+.laboratorio-arcano .window-content, .laboratorio-arcano .la-body { display: flex; flex-direction: column; min-height: 0; }
+.laboratorio-arcano .la-body { flex: 1; gap: .65rem; }
+.laboratorio-arcano .la-content { min-height: 0; overflow: auto; padding: .2rem .4rem .7rem; }
+.laboratorio-arcano .la-tabs, .laboratorio-arcano .la-actions, .laboratorio-arcano .la-inline { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.laboratorio-arcano .la-tabs { border-bottom: 1px solid var(--la-border); padding: .2rem .4rem .55rem; }
+.laboratorio-arcano .la-tabs button[aria-pressed="true"] { box-shadow: inset 0 -3px var(--la-accent); font-weight: 700; }
+.laboratorio-arcano button { width: auto; min-height: 1.8rem; padding: .22rem .6rem; }
+.laboratorio-arcano .la-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: .55rem; align-items: start; }
+.laboratorio-arcano .la-field { display: grid; gap: .2rem; min-width: 0; margin: .2rem 0; }
+.laboratorio-arcano input:not([type="checkbox"]), .laboratorio-arcano select, .laboratorio-arcano textarea { width: 100%; }
+.laboratorio-arcano .la-card, .laboratorio-arcano details { border: 1px solid var(--la-border); background: var(--la-surface); border-radius: 5px; padding: .65rem; margin-bottom: .55rem; }
+.laboratorio-arcano summary { cursor: pointer; font-weight: 600; }
+.laboratorio-arcano .la-card h3, .laboratorio-arcano .la-card p { margin: 0 0 .45rem; }
+.laboratorio-arcano .la-editor { border: 1px solid var(--la-border); border-radius: 4px; min-height: 9rem; padding: .65rem; margin: .4rem 0; }
+.laboratorio-arcano .la-preview img { max-height: 52px; border: 0; }
+.laboratorio-arcano table { width: 100%; }
+.laboratorio-arcano .la-muted { opacity: .78; }
+.laboratorio-arcano .la-rule { margin: .55rem 0; padding-left: .6rem; border-left: 3px solid var(--la-accent); }
+.laboratorio-arcano progress { width: min(18rem,100%); }

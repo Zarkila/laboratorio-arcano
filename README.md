@@ -1,0 +1,21 @@
+# Laboratório Arcano
+
+Suplemento de mesa para Foundry VTT 14.371 e dnd5e 6.1.2. A ficha do personagem tem um botão de frasco que abre o laboratório. O mestre também tem um painel no grupo de ferramentas de tokens.
+
+## Instalação após a publicação
+
+1. No Foundry, abra **Módulos → Instalar módulo**.
+2. Cole o [endereço do manifest](https://github.com/Zarkila/laboratorio-arcano/releases/latest/download/module.json) e clique em **Instalar**.
+3. No mundo dnd5e, ative **Laboratório Arcano** em **Gerenciar módulos**.
+
+## Na mesa
+
+- Abra **Laboratório** para registrar o espaço, construir e instalar módulos. O dinheiro sai da ficha. Registre os descansos longos pela ficha normal.
+- Em **Pesquisa**, use **Criar proposta** ou copie uma magia existente. O mestre revisa no painel. Inicie e pague o projeto aprovado, registre os turnos opcionais e acompanhe o protótipo e as pendências.
+- Conclua o projeto para encontrar o item nativo no **Grimório**. Use a ação de troca após o descanso quando a fórmula já puder ser aprendida.
+- No **Criador**, use as abas de identidade, conjuração, atividades e prévia. Cada atividade abre o editor visual do próprio dnd5e, inclusive para parcelas, escalonamento, consumo, regiões e invocações. Para cobrar um item da ficha como componente, associe o consumo à Activity. Rascunhos ficam salvos por usuário e personagem.
+- Para um efeito que o sistema não executa sozinho, registre a **resolução manual** na magia. Resolva pela descrição ou acione a atividade correspondente.
+
+O mestre ativo processa as ações que alteram o estado do mundo. Os itens temporários de protótipo e de infusão usam as regras nativas de Activity, com um uso compartilhado e validade controlada pelo descanso do criador. Custos de transcrição usam a tabela de [inscrição de pergaminhos de 2024](https://www.dndbeyond.com/sources/dnd/br-2024/equipment#ScribingSpellScrolls).
+
+Consulte o [checklist de regras e limitações](docs/checklist.md) para os detalhes de cada seção do suplemento.

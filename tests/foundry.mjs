@@ -1,0 +1,249 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const home = os.homedir();
+const app = process.env.ARCANO_FOUNDRY_APP ?? path.join(home, "Downloads/FoundryVTT-Linux-14.371/resources/app");
+const live = process.env.ARCANO_FOUNDRY_DATA ?? path.join(home, ".local/share/FoundryVTT");
+const port = Number(process.env.ARCANO_TEST_PORT ?? process.env.CB_E2E_PORT ?? 30001);
+assert.ok(port !== 30000 && port >= 1024 && port <= 65535);
+const sibling = path.resolve(root, "../A Casa Bancaria/package.json");
+const require = createRequire(fs.existsSync(sibling) ? sibling : import.meta.url);
+const { chromium } = require("playwright");
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "arcano-e2e-"));
+const origin = `http://127.0.0.1:${port}`;
+const modules = ["lib-wrapper", "plutonium", "casa-bancaria", "laboratorio-arcano"];
+
+for (const folder of ["Config", "Data/systems", "Data/modules", "Data/worlds"]) fs.mkdirSync(path.join(dir, folder), { recursive: true });
+fs.copyFileSync(path.join(live, "Config/license.json"), path.join(dir, "Config/license.json"));
+fs.writeFileSync(path.join(dir, "Config/options.json"), JSON.stringify({ port, upnp: false, telemetry: false, hotReload: false }));
+const copy = (source, target) => fs.cpSync(source, target, { recursive: true, dereference: true });
+copy(path.join(live, "Data/systems/dnd5e"), path.join(dir, "Data/systems/dnd5e"));
+for (const id of modules.slice(0, -1)) copy(path.join(live, "Data/modules", id), path.join(dir, "Data/modules", id));
+const release = path.join(dir, "Data/arcano-release");
+fs.mkdirSync(release);
+const bundled = spawnSync("zip", ["-q", "-r", path.join(release, "module.zip"), "module.json", "scripts", "templates", "styles"], { cwd: root });
+assert.equal(bundled.status, 0, bundled.stderr?.toString());
+const manifest = JSON.parse(fs.readFileSync(path.join(root, "module.json")));
+fs.writeFileSync(path.join(release, "module.json"), JSON.stringify({
+  ...manifest, manifest: `${origin}/arcano-release/module.json`, download: `${origin}/arcano-release/module.zip`
+}));
+
+let imported;
+const fromCampaign = path.join(live, "Data/worlds/areias-da-perdicao/data/actors");
+if (fs.existsSync(fromCampaign)) {
+  const dbPath = path.join(dir, "sample-actors");
+  copy(fromCampaign, dbPath);
+  const { ClassicLevel } = require(path.join(app, "node_modules/classic-level"));
+  const db = new ClassicLevel(dbPath, { createIfMissing: false, valueEncoding: "json" });
+  for await (const [, sale] of db.iterator()) {
+    if (sale.type === "spell" && sale.name === "Life Transference" && sale.flags?.plutonium && sale._stats?.systemVersion === "6.1.2") {
+      imported = sale;
+      break;
+    }
+  }
+  await db.close();
+}
+
+const log = fs.openSync(path.join(dir, "server.log"), "a");
+const server = spawn(process.execPath, [path.join(app, "main.mjs"), `--dataPath=${dir}`, `--port=${port}`, "--noupdate"], { cwd: app, stdio: ["ignore", log, log] });
+fs.closeSync(log);
+let browser;
+try {
+  for (let attempt = 0; ; attempt++) {
+    if (server.exitCode !== null || attempt >= 80) throw new Error(fs.readFileSync(path.join(dir, "server.log"), "utf8").slice(-3000));
+    if (await fetch(origin, { redirect: "manual" }).catch(() => null)) break;
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
+  browser = await chromium.launch({ headless: true });
+  const viewport = { width: 1600, height: 1000 };
+  const page = await browser.newPage({ viewport });
+  const errors = [];
+  const consoleErrors = [];
+  page.on("console", message => {
+    if (["error", "warning"].includes(message.type()) && /laboratorio-arcano|descanso.*laborat|mestre ativo/i.test(message.text())) {
+      consoleErrors.push(message.text());
+      console.log("Mensagem do módulo no cliente do mestre:", message.text());
+    }
+  });
+  page.on("pageerror", error => errors.push(String(error)));
+  await page.goto(`${origin}/setup`);
+  const post = (route, data) => page.evaluate(async ([route, data]) => {
+    const result = await fetch(route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    return { ok: result.ok, json: await result.json() };
+  }, [route, data]);
+  const installed = await post("/setup", {
+    action: "installPackage", type: "module", manifest: process.env.ARCANO_MANIFEST ?? `${origin}/arcano-release/module.json`
+  });
+  assert.ok(installed.ok && !installed.json.error, JSON.stringify(installed));
+  const moduleManifest = path.join(dir, "Data/modules/laboratorio-arcano/module.json");
+  for (let i = 0; i < 100 && !fs.existsSync(moduleManifest); i++) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  assert.ok(fs.existsSync(moduleManifest), "Foundry não instalou o módulo pelo manifest de teste.");
+  console.log("Instalação pelo manifest concluída no Foundry de teste.");
+  const created = await post("/create", { action: "createWorld", id: "arcano-test", title: "Arcano Teste", system: "dnd5e" });
+  assert.ok(created.ok && !created.json.error, JSON.stringify(created));
+  const launched = await post("/setup", { action: "launchWorld", world: "arcano-test" });
+  assert.ok(launched.ok && !launched.json.error, JSON.stringify(launched));
+  await page.goto(`${origin}/join`);
+  const option = page.locator("select[name=userId] option", { hasText: "Gamemaster" }).first();
+  await page.selectOption("select[name=userId]", await option.getAttribute("value"));
+  await page.click("button[name=join]");
+  await page.waitForFunction(() => window.game?.ready);
+  await page.evaluate(async ids => {
+    const configuration = foundry.utils.deepClone(game.settings.get("core", "moduleConfiguration"));
+    for (const id of ids) configuration[id] = true;
+    await game.settings.set("core", "moduleConfiguration", configuration);
+  }, modules);
+  await page.reload();
+  await page.waitForFunction(() => window.game?.ready && game.modules.get("laboratorio-arcano")?.api);
+  const result = await page.evaluate(async imported => {
+    const actor = await Actor.implementation.create({ name: "Pesquisadora", type: "character", system: { currency: { gp: 2000 } } });
+    const api = game.modules.get("laboratorio-arcano").api;
+    const { command, readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    const [player] = await User.implementation.createDocuments([{ name: "Aprendiz", role: CONST.USER_ROLES.PLAYER }]);
+    await actor.update({ [`ownership.${player.id}`]: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER });
+    await actor.createEmbeddedDocuments("Item", [{ type: "spell", name: "Truque Inicial",
+      system: { level: 0, school: "evo", method: "atwill", description: { value: "<p>Truque.</p>" } }
+    }]);
+    await api.open(actor);
+    await command(actor, "build", { kind: "tier", confirmSite: true, site: "Lâmpada" });
+    await actor.longRest({ dialog: false, chat: true, advanceTime: false });
+    let state;
+    const restDeadline = Date.now() + 14000;
+    while (Date.now() < restDeadline) {
+      state = readLab(actor);
+      if (state.tier === 1) break;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    const { createSpell } = await import("/modules/laboratorio-arcano/scripts/spells.mjs");
+    const spell = await createSpell({
+      type: "spell", name: "Chama de Ensaio", system: { level: 1, school: "evo",
+        description: { value: "<p>Uma chama de teste.</p>" }, activities: {
+          SaveActivity0001: { _id: "SaveActivity0001", type: "save", save: { ability: ["dex"] }, damage: { onSave: "half", parts: [{ number: 2, denomination: 6, types: ["fire"] }] } }
+        } }
+    });
+    await actor.update({ "system.spells.spell1.override": 2, "system.spells.spell1.value": 2 });
+    const spellData = spell.toObject();
+    delete spellData._id;
+    spellData.system.method = "spell";
+    spellData.system.prepared = 1;
+    const [castable] = await actor.createEmbeddedDocuments("Item", [spellData]);
+    const activity = castable.system.activities.get("SaveActivity0001");
+    const used = await activity.use({
+      consume: { spellSlot: true }, spell: { slot: "spell1" }, subsequentActions: false
+    }, { configure: false });
+    if (!used || actor.system.spells.spell1.value !== 1) throw new Error("O dnd5e não consumiu exatamente um espaço de magia.");
+    if (imported) {
+      const { spellSource } = await import("/modules/laboratorio-arcano/scripts/spells.mjs");
+      const original = new Item.implementation(imported);
+      const persisted = original.toObject();
+      const copied = await createSpell(spellSource(original));
+      if (copied.system.activities.size !== original.system.activities.size ||
+          JSON.stringify(original.toObject()) !== JSON.stringify(persisted)) {
+        throw new Error("A cópia da magia importada não preservou as atividades ou alterou a origem.");
+      }
+    }
+    return {
+      gold: actor.system.currency.gp, tier: state.tier, rest: state.rounds,
+      activity: spell.system.activities.get("SaveActivity0001")?.type,
+      valid: spell.system.activities.get("SaveActivity0001")?.save.ability.has("dex"),
+      actorId: actor.id
+    };
+  }, imported);
+  console.log("Conjuração consumiu um espaço e a cópia de teste preservou as atividades.");
+  const { actorId, ...initial } = result;
+  assert.deepEqual(initial, { gold: 750, tier: 1, rest: 1, activity: "save", valid: true });
+  const playerContext = await browser.newContext({ viewport });
+  const player = await playerContext.newPage();
+  player.on("pageerror", error => errors.push(String(error)));
+  player.on("console", message => {
+    if (message.type() === "error" && message.text().includes("laboratorio-arcano")) {
+      consoleErrors.push(message.text());
+      console.log("Erro no cliente do jogador:", message.text());
+    }
+  });
+  await player.goto(`${origin}/join`);
+  const playerOption = player.locator("select[name=userId] option", { hasText: "Aprendiz" }).first();
+  await player.selectOption("select[name=userId]", await playerOption.getAttribute("value"));
+  await player.click("button[name=join]");
+  await player.waitForFunction(() => window.game?.ready && game.modules.get("laboratorio-arcano")?.api);
+  await player.evaluate(async actorId => {
+    const api = game.modules.get("laboratorio-arcano").api;
+    await api.open(game.actors.get(actorId));
+  }, actorId);
+  const lab = player.locator(".laboratorio-arcano").first();
+  await lab.getByRole("button", { name: "Pesquisa", exact: true }).click();
+  await lab.getByRole("button", { name: "Criar proposta" }).click();
+  console.log("Abriu a ação de criar proposta.");
+  const creator = player.locator(".laboratorio-arcano").filter({ has: player.locator(".la-editor") });
+  await creator.locator("summary", { hasText: "Iniciar por um modelo" }).click();
+  console.log("Criador renderizado.");
+  await creator.getByRole("button", { name: "Salvaguarda", exact: true }).click();
+  await creator.getByLabel("Nome", { exact: true }).fill("Centelha de Ensaio");
+  await creator.getByLabel("Círculo", { exact: true }).fill("0");
+  await creator.locator(".la-editor").fill("Uma centelha para testar a criação.");
+  const currentCreator = player.locator(".laboratorio-arcano").filter({ has: player.locator("[data-do=addActivity]") });
+  await creator.getByRole("button", { name: "Atividades e efeitos", exact: true }).click();
+  await currentCreator.getByRole("button", { name: "Editar", exact: true }).click();
+  const activityEditor = player.locator(".application.activity").first();
+  await activityEditor.waitFor({ state: "visible" });
+  await activityEditor.locator("input[name=name]").fill("Salvaguarda do teste");
+  await activityEditor.locator("input[name=name]").press("Tab");
+  await activityEditor.locator("[data-action=close]").click();
+  await currentCreator.getByRole("heading", { name: "Salvaguarda do teste" }).waitFor({ state: "visible" });
+  console.log("Editor nativo de Activity abriu para o jogador.");
+  await currentCreator.getByRole("button", { name: "Enviar ao mestre" }).click();
+  await player.waitForFunction(() => document.body.textContent.includes("Aguardando o mestre"));
+  const projectId = await page.evaluate(async actorId => {
+    const { command, readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    const actor = game.actors.get(actorId);
+    const project = Object.values(readLab(actor).projects).find(p => p.source.name === "Centelha de Ensaio");
+    await command(actor, "review", { projectId: project.id, decision: "approve", tradition: "own" });
+    return project.id;
+  }, actorId);
+  await player.evaluate(async ([actorId, projectId]) => {
+    const { command } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    await command(game.actors.get(actorId), "start", { projectId });
+    await command(game.actors.get(actorId), "turn", { kind: "normal", access: true, hours: 4 });
+  }, [actorId, projectId]);
+  const final = await page.evaluate(async ([actorId, projectId]) => {
+    const { command, readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    const actor = game.actors.get(actorId);
+    const current = readLab(actor);
+    for (const pending of Object.values(current.tasks)) {
+      await command(actor, "task", { taskId: pending.id, choice: "pay", note: "Resolvida para o teste." });
+    }
+    await command(actor, "admin", { kind: "correction", projectId, points: current.projects[projectId].terms.goal, note: "Acelerar pesquisa no teste." });
+    await command(actor, "review", { projectId, decision: "approve", tradition: "own" });
+    await command(actor, "finish", { projectId });
+    const spell = game.items.get(readLab(actor).grim[projectId].itemId);
+    await command(actor, "swap", { projectId, priorId: actor.itemTypes.spell.find(spell => spell.name === "Truque Inicial").id });
+    const owned = actor.itemTypes.spell.find(item => item.name === spell.name);
+    const native = owned.system.activities.contents[0];
+    const damage = await native.rollDamage({}, { configure: false }, { create: false });
+    return {
+      spell: spell.name, type: spell.type, activity: native.type, activityName: native.name,
+      damage: Array.isArray(damage) && damage[0]?.total >= 2,
+      status: readLab(actor).projects[projectId].status
+    };
+  }, [actorId, projectId]);
+  assert.deepEqual(final, {
+    spell: "Centelha de Ensaio", type: "spell", activity: "save", activityName: "Salvaguarda do teste",
+    damage: true, status: "completed"
+  });
+  assert.deepEqual(consoleErrors, []);
+  assert.deepEqual(errors, []);
+  console.log("Foundry, dnd5e, Plutonium, Casa Bancária e Laboratório Arcano carregados.");
+} finally {
+  await browser?.close();
+  server.kill();
+  if (server.exitCode === null) await new Promise(resolve => server.once("close", resolve));
+  if (!process.env.ARCANO_TEST_KEEP) fs.rmSync(dir, { recursive: true, force: true });
+}
