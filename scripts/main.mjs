@@ -4,11 +4,13 @@ import { QUERY, command, labJournal, readLab, registerCommands, synchronizePermi
 import { SpellCreator } from "./spells.mjs";
 import { GMWindow, LabWindow } from "./windows.mjs";
 import { ID, errorText } from "./ui.mjs";
+import { registerRoller } from "./roller.mjs";
+import { registerNotices } from "./notices.mjs";
 
 const windows = new Map();
 let gmWindow;
 
-function open(actor) {
+function open(actor, tab) {
   const document = actor.isToken ? game.actors.get(actor.id) : actor;
   if (!document?.isOwner || document.type !== "character") return;
   let app = windows.get(document.id);
@@ -16,6 +18,7 @@ function open(actor) {
     app = new LabWindow({ actor: document });
     windows.set(document.id, app);
   }
+  if (tab) app.tab = tab;
   return app.render({ force: true });
 }
 
@@ -25,7 +28,11 @@ function openGM() {
   return gmWindow.render({ force: true });
 }
 
-Hooks.once("init", () => registerCommands(actions));
+Hooks.once("init", () => {
+  registerCommands(actions);
+  registerRoller();
+  registerNotices(open);
+});
 
 Hooks.once("ready", async () => {
   game.modules.get(ID).api = {

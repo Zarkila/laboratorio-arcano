@@ -1,8 +1,13 @@
 import { ID, clone, uid } from "./ui.mjs";
 import { emptyLab } from "./rules.mjs";
+import { approvals, notifyGM } from "./notices.mjs";
+import { ROLL_QUERY, autoRoll, promptRoll } from "./roller.mjs";
 
 export const QUERY = `${ID}.action`;
 const queue = new Map();
+// Ações que podem esperar o jogador decidir uma rolagem na janela interativa.
+const INTERACTIVE = new Set(["turn", "prototype", "task", "archive"]);
+const ROLL_TIMEOUT = 15 * 60_000;
 
 export function labJournal(actor) {
   return game.journal.find(entry => entry.getFlag(ID, "actor") === actor.id);
@@ -54,9 +59,33 @@ export async function command(actor, action, data = {}, request = uid()) {
   const gm = game.users.activeGM;
   if (!gm) throw new Error("Precisa haver um mestre ativo para executar esta ação.");
   const body = { actorId: actor.id, action, data, request };
-  const result = gm.isSelf ? await handle(body, { user: game.user }) : await gm.query(QUERY, body, { timeout: 60_000 });
+  const timeout = INTERACTIVE.has(action) ? ROLL_TIMEOUT + 60_000 : 60_000;
+  const result = gm.isSelf ? await handle(body, { user: game.user }) : await gm.query(QUERY, body, { timeout });
   if (!result?.ok) throw new Error(result?.error ?? "O mestre ativo não respondeu.");
+  if (result.notified?.length && !game.user.isGM) {
+    ui.notifications.info(`O mestre foi notificado: ${result.notified.join("; ")}`);
+  }
   return result.value;
+}
+
+// A rolagem acontece no cliente de quem pediu a ação, para que o jogador ajuste bônus e rerrolagens.
+async function requestRoll(user, spec, deadline) {
+  let result;
+  const remaining = deadline - Date.now();
+  try {
+    if (remaining < 5000) result = null;
+    else if (user.isSelf) result = await promptRoll(spec);
+    else if (user.active) result = await user.query(ROLL_QUERY, spec, { timeout: remaining });
+  } catch (error) {
+    console.warn(ID, "A janela de rolagem não respondeu. O mestre rolou automaticamente.", error);
+  }
+  if (result?.cancelled) {
+    if (spec.cancellable) throw new Error("Rolagem cancelada. Nenhuma alteração foi feita.");
+    result = null;
+  }
+  const valid = Number.isFinite(result?.total) && (result.natural === null || result.natural === undefined || Number.isInteger(result.natural));
+  if (!valid) result = await autoRoll(spec);
+  return { notes: [], ...result, notes: Array.isArray(result.notes) ? result.notes.map(String).slice(0, 20) : [] };
 }
 
 let commands;
@@ -75,14 +104,18 @@ async function handle(body, { user } = {}) {
   if (!/^[a-zA-Z0-9]{16}$/.test(request ?? "") || !Object.hasOwn(commands, action)) {
     return { ok: false, error: "Ação inválida." };
   }
+  let notified = [];
   try {
     const value = await runQueued(actor.id, async () => {
       const state = readLab(actor);
+      const before = approvals(state);
       const prior = state.receipts.find(entry => entry.id === request && entry.user === user.id);
       if (prior) return prior.value;
       const tx = new Changes(actor);
       try {
-        const value = await commands[action]({ actor, state, data: data ?? {}, user, tx });
+        const deadline = Date.now() + ROLL_TIMEOUT;
+        const roll = spec => requestRoll(user, spec, deadline);
+        const value = await commands[action]({ actor, state, data: data ?? {}, user, tx, roll });
         if (value?.skip) return value.value;
         if (value?.deleteJournal) {
           await tx.commit();
@@ -94,13 +127,20 @@ async function handle(body, { user } = {}) {
         state.receipts = state.receipts.slice(-80);
         await tx.commit();
         await writeLab(actor, state);
+        if (!user.isGM) {
+          const fresh = [...approvals(state)].filter(([key]) => !before.has(key)).map(([, item]) => item);
+          if (fresh.length) {
+            notified = fresh.map(item => item.label);
+            await notifyGM(actor, user, fresh).catch(error => console.error(ID, "Falha ao notificar o mestre.", error));
+          }
+        }
         return value;
       } catch (error) {
         await tx.rollback();
         throw error;
       }
     });
-    return { ok: true, value };
+    return { ok: true, value, notified };
   } catch (error) {
     return { ok: false, error: String(error.message ?? error) };
   }

@@ -1,0 +1,105 @@
+.laboratorio-arcano.la-roller {
+  max-width: calc(100vw - 1rem);
+  max-height: calc(100vh - 1rem);
+}
+
+.laboratorio-arcano.la-roller .la-content {
+  display: grid;
+  gap: .55rem;
+  padding-bottom: .25rem;
+}
+
+.laboratorio-arcano.la-roller .la-content p {
+  margin: 0;
+}
+
+.laboratorio-arcano.la-roller .la-content .la-roll-mode {
+  margin: 0;
+  padding: .3rem .55rem .45rem;
+}
+
+.laboratorio-arcano.la-roller small:not([hidden]) {
+  display: block;
+}
+
+.laboratorio-arcano.la-roller .la-roll-list {
+  display: grid;
+  gap: .3rem;
+  margin: 0;
+  padding-inline-start: 1.15rem;
+}
+
+.laboratorio-arcano.la-roller .la-roll-list:has(.la-roll-row) {
+  list-style: none;
+  padding: 0;
+}
+
+.laboratorio-arcano.la-roller .la-roll-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .45rem;
+  padding: .35rem .5rem;
+  background: var(--la-surface);
+  border: 1px solid var(--la-border);
+  border-radius: 5px;
+}
+
+.laboratorio-arcano.la-roller .la-roll-row button {
+  flex: 0 0 auto;
+}
+
+.laboratorio-arcano.la-roller .la-roll-row.la-active {
+  border-color: var(--la-accent);
+}
+
+.laboratorio-arcano.la-roller .la-die {
+  min-width: 1.35rem;
+  padding: .05rem .2rem;
+  border: 1px solid var(--la-border);
+  border-radius: 3px;
+  text-align: center;
+  text-decoration: line-through;
+}
+
+.laboratorio-arcano.la-roller .la-die.la-kept {
+  border-color: var(--la-accent);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.laboratorio-arcano.la-roller .la-roll-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .4rem;
+}
+
+.laboratorio-arcano.la-roller .la-roll-add label {
+  flex: 1 1 7rem;
+  margin: 0;
+}
+
+.laboratorio-arcano.la-roller .la-roll-result:not(:empty) {
+  display: grid;
+  gap: .12rem;
+  padding: .4rem .55rem;
+  overflow-wrap: anywhere;
+  background: var(--la-surface);
+  border-left: 3px solid var(--la-accent);
+}
+
+.laboratorio-arcano.la-roller .la-roll-result > strong {
+  font-size: 1.35rem;
+}
+
+.laboratorio-arcano.la-roller .la-natural {
+  font-weight: 700;
+}
+
+.laboratorio-arcano.la-roller :is([data-do="roll"], [data-do="confirm"]) {
+  margin-inline-start: auto;
+  background: color-mix(in srgb, var(--la-accent) 24%, var(--la-surface));
+  border-color: var(--la-accent);
+  font-weight: 700;
+}

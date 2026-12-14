@@ -76,7 +76,7 @@ export class ArcaneWindow extends foundry.applications.api.HandlebarsApplication
     });
     element.addEventListener("click", async event => {
       const control = event.target.closest("[data-do]");
-      if (!control || this.busy) return;
+      if (!control || this.busy || control.closest(".la-isolated")) return;
       event.preventDefault();
       if (control.dataset.do === "format") {
         await this.perform("format", control.dataset.id, control);

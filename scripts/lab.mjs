@@ -10,6 +10,16 @@ const nativeRoll = async (formula, actor, flavor) => {
   await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: escape(flavor) });
   return roll.total;
 };
+const COMPLICATION_TABLE = Object.fromEntries(COMPLICATIONS.slice(1).map(([name], index) => [String(index + 1), name]));
+const noted = result => result.notes?.length ? ` (${result.notes.join(" · ")})` : "";
+const askRoll = (ctx, spec) => ctx.roll({
+  actorId: ctx.actor.id, details: [], kind: "formula", allowMode: false, allowBonus: false, cancellable: false, ...spec
+});
+async function tableRoll(ctx, title, flavor = title) {
+  const result = await askRoll(ctx, { title, flavor, formula: "1d6", table: COMPLICATION_TABLE,
+    details: ["Resultados: " + Object.entries(COMPLICATION_TABLE).map(([key, name]) => `${key} ${name}`).join(" · ")] });
+  return { ...result, total: Math.min(6, Math.max(1, Math.round(result.total))) };
+}
 const announce = (actor, text) => ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor }), content: `<p>${escape(text)}</p>` });
 const text = (value, max = 1200) => String(value ?? "").trim().slice(0, max);
 const requireRule = (value, message) => { if (!value) throw new Error(message); };
@@ -53,8 +63,13 @@ export const availableSlots = (actor, level) => Object.fromEntries(pocket(actor)
   .map(([key, slot]) => [key, `${key === "pact" ? "Pacto" : "Espaço"} de ${slotLevel(key, slot)}º (${slot.value} disponível)`]));
 const spendSlot = (actor, tx, key, level) => {
   const slot = nativeSlot(actor, key);
-  requireRule(Object.hasOwn(availableSlots(actor, level), key), "Selecione um espaço de magia disponível.");
-  tx.actorUpdate(`system.spells.${key}.value`, slot.value - 1);
+  requireRule(slot && Object.hasOwn(availableSlots(actor, level), key), "Selecione um espaço de magia disponível.");
+  let previous;
+  tx.stage(async () => {
+    previous = Number(nativeSlot(actor, key)?.value ?? 0);
+    requireRule(previous > 0, "O espaço de magia foi gasto enquanto a ação estava aberta.");
+    await actor.update({ [`system.spells.${key}.value`]: previous - 1 });
+  }, () => actor.update({ [`system.spells.${key}.value`]: previous }));
 };
 const itemChoices = (item, name) => item?.name?.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()
   .includes(name.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase());
@@ -121,7 +136,11 @@ async function applyComplication(ctx, project, result) {
   const [name, rule] = COMPLICATIONS[result];
   addLog(state, `${project.source.name} · ${name}`);
   if (result === 1) {
-    const damage = await nativeRoll(`${Math.max(1, project.level)}d6`, actor, name);
+    const dice = `${Math.max(1, project.level)}d6`;
+    const roll = await askRoll(ctx, { title: `${name} · dano de energia`, flavor: name, formula: dice, allowBonus: true,
+      details: [rule, state.modules.containment ? "A Câmara de Contenção Rúnica reduz o dano à metade." : ""].filter(Boolean) });
+    const damage = Math.max(0, Math.round(roll.total));
+    addLog(state, `${name} · ${damage} de dano${noted(roll)}.`);
     const hp = clone(actor.system._source.attributes.hp);
     tx.stage(() => actor.applyDamage([{ value: state.modules.containment ? Math.floor(damage / 2) : damage, type: "force" }]),
       () => actor.update({ "system.attributes.hp": hp }));
@@ -130,8 +149,11 @@ async function applyComplication(ctx, project, result) {
   if (result === 3) task(state, "favor", rule, project.id, { blocking: true });
   if (result === 4) {
     if (state.modules.containment) {
-      const [save] = (await actor.rollSavingThrow({ ability: "con", advantage: true, target: 15 }, { configure: false })) ?? [];
-      if (save?.total >= 15) return;
+      const save = await askRoll(ctx, { kind: "save", ability: "con", target: 15, advantage: true, allowMode: true, allowBonus: true,
+        title: "Câmara de Contenção Rúnica · salvaguarda contra o Eco", flavor: "Câmara de Contenção Rúnica",
+        details: ["Constituição CD 15 com vantagem. Sucesso anula o Eco Instável."] });
+      addLog(state, `Salvaguarda contra o Eco · ${save.total}${noted(save)}.`);
+      if (save.total >= 15) return;
     }
     task(state, "echo", rule, project.id);
   }
@@ -140,15 +162,19 @@ async function applyComplication(ctx, project, result) {
 }
 
 async function complication(ctx, project) {
-  const { actor, state } = ctx;
-  let result = await nativeRoll("1d6", actor, "Complicação de pesquisa");
-  if (state.modules.containment && [1, 5].includes(result)) result = await nativeRoll("1d6", actor, "Câmara de Contenção Rúnica");
+  const { state } = ctx;
+  const first = await tableRoll(ctx, `Complicação de pesquisa · ${project.source.name}`, "Complicação de pesquisa");
+  let result = first.total;
+  addLog(state, `Complicação rolada · ${result}${noted(first)}.`);
+  if (state.modules.containment && [1, 5].includes(result)) {
+    result = (await tableRoll(ctx, "Câmara de Contenção Rúnica · rerrolagem obrigatória", "Câmara de Contenção Rúnica")).total;
+  }
   if (state.servant >= 2 && !project.used.acolyte) {
     task(state, "complication", `Resultado ${result} · ${COMPLICATIONS[result][0]}`, project.id, { result, blocking: true });
   } else await applyComplication(ctx, project, result);
 }
 
-async function resolveTurn(ctx, project, roll, natural, canRepeat, hadAdvantage = false) {
+async function resolveTurn(ctx, project, roll, natural, canRepeat, hadAdvantage = false, notes = "") {
   const { state } = ctx;
   const gained = researchPoints(roll, project.terms.dc);
   if (canRepeat && !gained && state.modules.shelf && !project.used.shelf) {
@@ -161,19 +187,26 @@ async function resolveTurn(ctx, project, roll, natural, canRepeat, hadAdvantage 
   project.points = Math.min(project.terms.goal, project.points + gained);
   if (natural === 1) await complication(ctx, project);
   refreshProgress(state, project);
-  addLog(state, `${project.source.name} · teste ${roll} contra CD ${project.terms.dc}, +${gained} ponto(s).`);
+  addLog(state, `${project.source.name} · teste ${roll} contra CD ${project.terms.dc}, +${gained} ponto(s)${notes}.`);
 }
 
-async function arcana(actor, project, state, advantage = false, extra = 0) {
-  const bonus = (TIERS[state.tier - 1]?.bonus ?? 0) + Number(state.servant > 0) + extra;
-  const config = { skill: "arc", ability: "int", bonus: String(bonus), target: project.terms.dc };
-  if (advantage) config.advantage = true;
-  const [roll] = (await actor.rollSkill(config, { configure: false }, {
-    data: { flavor: `Pesquisa arcana · ${escape(project.source.name)} (CD ${project.terms.dc})` }
-  })) ?? [];
-  requireRule(roll, "O teste de Arcanismo foi cancelado.");
-  const die = roll.dice.find(term => term.faces === 20);
-  return [roll.total, die?.results.find(result => result.active !== false && !result.discarded)?.result];
+async function arcana(ctx, project, advantage = false, source = "") {
+  const { state } = ctx;
+  const tier = TIERS[state.tier - 1]?.bonus ?? 0;
+  const spark = Number(state.servant > 0);
+  const details = [`CD ${project.terms.dc} · sucesso vale 1 ponto, ou 2 ao superar a CD em 5`,
+    `Progresso ${project.points}/${project.terms.goal} pontos`];
+  if (tier) details.push(`Bônus do laboratório +${tier}`);
+  if (spark) details.push("Fagulha +1");
+  if (advantage) details.push(`Vantagem: ${source || "laboratório"}`);
+  details.push("Um 1 natural causa uma complicação.");
+  const result = await ctx.roll({
+    actorId: ctx.actor.id, kind: "skill", skill: "arc", ability: "int", bonus: String(tier + spark),
+    target: project.terms.dc, advantage, allowMode: true, allowBonus: true, cancellable: true,
+    title: `Pesquisa arcana · ${project.source.name}`, details,
+    flavor: `Pesquisa arcana · ${project.source.name} (CD ${project.terms.dc})`
+  });
+  return [result.total, result.natural, noted(result)];
 }
 
 async function closeOpportunity(ctx) {
@@ -420,6 +453,7 @@ export const actions = {
     requireRule(project && ["finalReview", "finalChanges"].includes(project.status), "O ajuste final ainda não está disponível.");
     project.source = validateSpell(data.source);
     project.status = "finalReview";
+    if (!user.isGM) project.revision = (project.revision ?? 0) + 1;
     addLog(state, `${project.source.name} · ajuste final enviado por ${user.name}.`);
   },
 
@@ -520,8 +554,9 @@ export const actions = {
       state.used.table = game.time.worldTime;
     } else if (["sanctum", "mind"].includes(source)) project.used[source] = true;
     const advantage = ["table", "sanctum", "mind"].includes(source);
-    const [roll, natural] = await arcana(actor, project, state, advantage);
-    await resolveTurn(ctx, project, roll, natural, true, advantage);
+    const label = { table: "Mesa do Colaborador", sanctum: "Sanctum Arcano", mind: "Mente Arcana" }[source];
+    const [roll, natural, notes] = await arcana(ctx, project, advantage, label);
+    await resolveTurn(ctx, project, roll, natural, true, advantage, notes);
   },
 
   close: closeOpportunity,
@@ -546,7 +581,10 @@ export const actions = {
     project.tested = true;
     state.lastPrototype = state.rounds;
     if (!(data.inside && state.modules.dummy) && !data.reviser) {
-      if (await nativeRoll("1d6", actor, "Teste de protótipo") === 1) await complication(ctx, project);
+      const check = await askRoll(ctx, { title: `Teste de protótipo · ${project.source.name}`, flavor: "Teste de protótipo",
+        formula: "1d6", table: { 1: "Complicação" }, details: ["Com 1 no d6 ocorre uma complicação."] });
+      addLog(state, `Teste de protótipo · d6 ${check.total}${noted(check)}.`);
+      if (Math.round(check.total) <= 1) await complication(ctx, project);
     }
     refreshProgress(state, project);
     addLog(state, `Protótipo de ${project.source.name} testado.`);
@@ -586,8 +624,9 @@ export const actions = {
       requireRule(["keep", "reroll"].includes(data.choice), "Escolha manter ou repetir.");
       requireRule(data.choice !== "reroll" || state.modules.shelf, "A Estante Sussurrante precisa estar instalada.");
       if (data.choice === "reroll") project.used.shelf = true;
-      const [total, natural] = data.choice === "reroll" ? await arcana(actor, project, state, record.hadAdvantage) : [record.roll, record.natural];
-      await resolveTurn(ctx, project, total, natural, false);
+      const [total, natural, notes] = data.choice === "reroll"
+        ? await arcana(ctx, project, record.hadAdvantage, "teste original") : [record.roll, record.natural, ""];
+      await resolveTurn(ctx, project, total, natural, false, false, notes);
     } else if (record.type === "vizier") {
       requireRule(["keep", "point"].includes(data.choice), "Escolha manter ou conceder 1 ponto.");
       if (data.choice === "point") {
@@ -600,7 +639,7 @@ export const actions = {
       if (data.choice === "reroll") {
         requireRule(state.servant >= 2, "O Acólito Elemental precisa estar formado.");
         project.used.acolyte = true;
-        const second = await nativeRoll("1d6", actor, "Acólito Elemental");
+        const second = (await tableRoll(ctx, "Acólito Elemental · nova complicação", "Acólito Elemental")).total;
         task(state, "chooseComplication", "Escolha o resultado da complicação.", project.id,
           { result: record.result, second, blocking: true });
       } else {
@@ -627,12 +666,14 @@ export const actions = {
     await announce(actor, "Eco Instável ativado. O mestre pode resolvê-lo nas pendências do laboratório.");
   },
 
-  async archive({ actor, state, data }) {
+  async archive(ctx) {
+    const { state, data } = ctx;
     live(state);
     requireRule(state.modules.mind && state.rest && state.used.archive !== state.rounds && text(data.note), "A Arquivista responde a uma pergunta por descanso.");
-    const total = await nativeRoll("1d20 + 10", actor, "Mente Arcana · Arquivista");
+    const roll = await askRoll(ctx, { title: "Mente Arcana · Arquivista", flavor: "Mente Arcana · Arquivista",
+      formula: "1d20 + 10", allowBonus: true, cancellable: true, details: [`Pergunta: ${text(data.note)}`, "Arcanismo +10"] });
     state.used.archive = state.rounds;
-    task(state, "archive", `${text(data.note)} · Arcanismo ${total}`);
+    task(state, "archive", `${text(data.note)} · Arcanismo ${roll.total}${noted(roll)}`);
   },
 
   async order({ actor, state, data, tx, user }) {
@@ -724,6 +765,7 @@ export const actions = {
     requireRule(state.rest && !state.rest.swap, "A troca está disponível uma vez por descanso longo.");
     requireRule(canCast(actor, entry.level) && !entry.inaccessible, "O personagem ainda não pode aprender a fórmula.");
     const prior = actor.items.get(data.priorId);
+    requireRule(!prior?.getFlag(ID, "grant"), "Protótipos e infusões temporárias não podem ser trocados.");
     requireRule(prior?.type === "spell" && (entry.level === 0 ? prior.system.level === 0
       : prior.system.level > 0 && (prior.system.prepared > 0 || user.isGM)), "Selecione uma magia preparada elegível para substituir.");
     if (entry.level >= 6) requireRule(prior.system.level === entry.level, "Use outra magia do mesmo círculo.");
@@ -735,13 +777,59 @@ export const actions = {
     dataToAdd.system.prepared = prior.system.prepared;
     dataToAdd.system.sourceItem = prior.system.sourceItem;
     const previous = prior.toObject();
-    if (prior.system.level > 0 && handledAsPrepared) {
+    const kept = prior.system.level > 0 && handledAsPrepared;
+    if (kept) {
       tx.stage(() => prior.update({ "system.prepared": 0 }), () => prior.update({ "system.prepared": previous.system.prepared }));
     } else {
       tx.stage(() => prior.delete(), () => actor.createEmbeddedDocuments("Item", [previous], { keepId: true }));
     }
-    tx.addItem(dataToAdd);
+    const itemId = tx.addItem(dataToAdd);
     state.rest.swap = true;
+    const id = uid();
+    state.swaps[id] = { id, date: Date.now(), round: state.rounds, projectId: data.projectId, name: item.name, level: entry.level,
+      itemId, mode: kept ? "unprepared" : "removed", prior: previous, user: user.name };
+    addLog(state, `Troca · ${item.name} entrou no lugar de ${prior.name}. A magia anterior ficou registrada no Grimório.`);
+  },
+
+  async undoSwap({ actor, state, data, tx }) {
+    const record = state.swaps[data.swapId];
+    requireRule(record, "Essa troca já foi desfeita ou removida do registro.");
+    const later = Object.values(state.swaps).find(other => other.prior._id === record.itemId);
+    requireRule(!later, `Desfaça primeiro a troca mais recente, em que ${later?.prior.name} saiu para ${later?.name} entrar.`);
+    const added = actor.items.get(record.itemId);
+    const prior = actor.items.get(record.prior._id);
+    if (prior) {
+      const prepared = prior.system.prepared;
+      if (prepared !== record.prior.system.prepared) {
+        tx.stage(() => prior.update({ "system.prepared": record.prior.system.prepared }), () => prior.update({ "system.prepared": prepared }));
+      }
+    } else {
+      requireRule(!actor.items.some(other => other.type === "spell" && other.name === record.prior.name && other.id !== record.itemId),
+        `${record.prior.name} já está na ficha. Remova a cópia antes de desfazer a troca.`);
+      tx.stage(async () => {
+        const [created] = await actor.createEmbeddedDocuments("Item", [clone(record.prior)], { keepId: true });
+        requireRule(created, `${record.prior.name} não pôde ser devolvida à ficha.`);
+      }, () => actor.items.get(record.prior._id)?.delete());
+    }
+    if (added) {
+      const snapshot = added.toObject();
+      tx.stage(async () => {
+        await added.delete();
+        requireRule(!actor.items.has(added.id), `${record.name} não pôde ser removida da ficha.`);
+      }, () => actor.items.has(snapshot._id) || actor.createEmbeddedDocuments("Item", [snapshot], { keepId: true }));
+    }
+    delete state.swaps[record.id];
+    if (state.rest && record.round === state.rounds) state.rest.swap = false;
+    addLog(state, `Troca desfeita · ${record.prior.name} voltou no lugar de ${record.name}.`);
+  },
+
+  async forgetSwap({ state, data }) {
+    const record = state.swaps[data.swapId];
+    requireRule(record, "Esse registro já foi removido.");
+    requireRule(!Object.values(state.swaps).some(other => other.prior._id === record.itemId),
+      "Remova primeiro o registro da troca mais recente que depende desta.");
+    delete state.swaps[record.id];
+    addLog(state, `Registro de troca removido · ${record.prior.name} substituída por ${record.name}.`);
   },
 
   async infusion({ actor, state, data, tx }) {

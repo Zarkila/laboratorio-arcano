@@ -111,5 +111,5 @@ export function reversibleUpgrades(state) {
 
 export function emptyLab() {
   return { tier: 0, site: "", destroyed: false, works: [], modules: {}, servant: 0,
-    rounds: 0, projects: {}, grim: {}, tasks: {}, used: {}, orders: {}, history: [], receipts: [], upgradeRecords: {} };
+    rounds: 0, projects: {}, grim: {}, tasks: {}, used: {}, orders: {}, history: [], receipts: [], upgradeRecords: {}, swaps: {} };
 }

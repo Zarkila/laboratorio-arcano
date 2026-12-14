@@ -266,6 +266,10 @@ try {
   console.log("Editor nativo de Activity abriu para o jogador.");
   await currentCreator.getByRole("button", { name: "Enviar ao mestre" }).click();
   await player.waitForFunction(() => document.body.textContent.includes("Aguardando o mestre"));
+  await page.waitForFunction(() => game.messages.contents.some(message =>
+    message.getFlag("laboratorio-arcano", "notice")?.labels.some(label => label.includes("Centelha de Ensaio"))));
+  await page.locator("#notifications").getByText("precisa do mestre", { exact: false }).first().waitFor({ state: "visible" });
+  console.log("Mestre notificado da proposta do jogador.");
   const projectId = await page.evaluate(async ([actorId, listId]) => {
     const { command, readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
     const actor = game.actors.get(actorId);
@@ -286,8 +290,44 @@ try {
   await player.evaluate(async ([actorId, projectId]) => {
     const { command } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
     await command(game.actors.get(actorId), "start", { projectId });
-    await command(game.actors.get(actorId), "turn", { kind: "normal", access: true, hours: 4 });
   }, [actorId, projectId]);
+  const turn = player.evaluate(async actorId => {
+    const { command } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    await command(game.actors.get(actorId), "turn", { kind: "normal", access: true, hours: 4 });
+  }, actorId);
+  turn.catch(() => {});
+  const roller = player.locator(".la-roller").first();
+  await roller.waitFor({ state: "visible" });
+  assert.ok((await roller.innerText()).includes("CD"));
+  await roller.getByLabel("Vantagem", { exact: true }).check();
+  await roller.getByLabel("Fórmula", { exact: true }).fill("1d4");
+  await roller.getByLabel("Rótulo (opcional)").fill("Bênção");
+  await roller.getByRole("button", { name: "Adicionar", exact: true }).click();
+  await roller.getByRole("button", { name: "Rolar", exact: true }).click();
+  await roller.getByRole("button", { name: "Rerrolar", exact: true }).click();
+  await roller.getByRole("button", { name: "Usar esta" }).first().click();
+  await roller.getByRole("button", { name: "Confirmar resultado" }).click();
+  // Um 1 natural abre a janela da complicação, que não pode ser cancelada.
+  let settled = false;
+  turn.then(() => { settled = true; }, () => { settled = true; });
+  while (!settled) {
+    const next = player.locator(".la-roller").first();
+    if (await next.isVisible().catch(() => false)) {
+      const rollButton = next.getByRole("button", { name: "Rolar", exact: true });
+      if (await rollButton.isVisible().catch(() => false)) await rollButton.click();
+      await next.getByRole("button", { name: "Confirmar resultado" }).click().catch(() => {});
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  await turn;
+  const turnLog = await page.evaluate(async actorId => {
+    const { readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
+    return readLab(game.actors.get(actorId)).history.find(entry => entry.description.includes("contra CD"))?.description ?? "";
+  }, actorId);
+  assert.match(turnLog, /Vantagem/);
+  assert.match(turnLog, /Bênção/);
+  assert.match(turnLog, /Escolhida a tentativa 1/);
+  console.log("Janela de rolagem aplicou vantagem, bônus e rerrolagem antes de confirmar.");
   const final = await page.evaluate(async ([actorId, projectId]) => {
     const { command, readLab } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
     const actor = game.actors.get(actorId);
@@ -306,6 +346,18 @@ try {
     const owned = actor.itemTypes.spell.find(item => item.name === spell.name);
     const native = owned.system.activities.contents[0];
     const damage = await native.rollDamage({}, { configure: false }, { create: false });
+    const [swap] = Object.values(readLab(actor).swaps);
+    if (!swap || swap.prior.name !== "Truque Inicial" || swap.mode !== "removed" || actor.itemTypes.spell.some(item => item.name === "Truque Inicial")) {
+      throw new Error("A troca não registrou a magia substituída.");
+    }
+    await command(actor, "undoSwap", { swapId: swap.id });
+    const undone = readLab(actor);
+    if (Object.keys(undone.swaps).length || undone.rest.swap || !actor.items.get(swap.prior._id)
+      || actor.itemTypes.spell.some(item => item.name === spell.name)) {
+      throw new Error("Desfazer a troca não restaurou a magia anterior.");
+    }
+    await command(actor, "swap", { projectId, priorId: swap.prior._id });
+    if (Object.keys(readLab(actor).swaps).length !== 1) throw new Error("A troca refeita não foi registrada.");
     return {
       spell: spell.name, type: spell.type, activity: native.type, activityName: native.name,
       damage: Array.isArray(damage) && damage[0]?.total >= 2,

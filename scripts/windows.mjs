@@ -3,6 +3,7 @@ import { readLab, command, labJournal } from "./storage.mjs";
 import { SpellCreator, chooseModel } from "./spells.mjs";
 import { availableSlots, canCast, eligibleScrolls } from "./lab.mjs";
 import { COMPLICATIONS, MODULES, RESEARCH, RULES, SERVANT, TIERS, projectTerms, reversibleUpgrades } from "./rules.mjs";
+import { approvals } from "./notices.mjs";
 
 const sections = { site: "Laboratório", projects: "Pesquisa", grim: "Grimório", orders: "Pergaminhos", tasks: "Pendências", log: "Histórico" };
 const statuses = {
@@ -169,9 +170,27 @@ export class LabWindow extends ArcaneWindow {
     }
     if (action === "swap") {
       const entry = state.grim[id];
-      const options = actor.itemTypes.spell.filter(item => entry.level === 0 ? item.system.level === 0 : item.system.level > 0);
-      const data = await form("Trocar uma magia após o descanso", select("Magia que sai", "priorId", allocations(options)));
+      const options = actor.itemTypes.spell.filter(item => !item.getFlag(ID, "grant") && (entry.level === 0 ? item.system.level === 0 : item.system.level > 0));
+      const data = await form("Trocar uma magia após o descanso", select("Magia que sai", "priorId", allocations(options)),
+        rule("A magia que sai fica registrada no Grimório, em Magias substituídas, e a troca pode ser desfeita depois."));
       return data && this.run("swap", { ...data, projectId: id });
+    }
+    if (action === "undoSwap") {
+      const record = state.swaps[id];
+      if (!record) return;
+      const confirmed = await ask("Desfazer troca", `<p>${escape(record.prior.name)} volta para a ficha no lugar de ${escape(record.name)}.</p>`
+        + (record.round === state.rounds ? "<p>A troca deste descanso fica disponível de novo.</p>" : ""));
+      return confirmed && this.run("undoSwap", { swapId: id });
+    }
+    if (action === "forgetSwap") {
+      const record = state.swaps[id];
+      if (!record) return;
+      const confirmed = await ask("Remover registro", `<p>Remover do Grimório o registro de ${escape(record.prior.name)}? A troca não poderá mais ser desfeita por aqui.</p>`);
+      return confirmed && this.run("forgetSwap", { swapId: id });
+    }
+    if (action === "openPrior") {
+      const record = state.swaps[id];
+      return actor.items.get(record?.prior._id)?.sheet.render({ force: true });
     }
     if (action === "scribe" || action === "commission") {
       const data = await form(action === "scribe" ? "Iniciar transcrição" : "Encomendar pergaminho", rule(state.grim[id].name),
@@ -335,7 +354,28 @@ export class LabWindow extends ArcaneWindow {
         <h4>Complicações de Pesquisa</h4><ol>${COMPLICATIONS.slice(1).map(([name, effect]) => `<li><strong>${name}</strong> ${escape(effect)}</li>`).join("")}</ol></details>`;
   }
 
-  grim(state) {
+  async swaps(state) {
+    const records = Object.values(state.swaps ?? {}).sort((a, b) => b.date - a.date);
+    if (!records.length) return "";
+    const cards = await Promise.all(records.map(async record => {
+      const prior = record.prior;
+      const onSheet = this.actor.items.get(prior._id);
+      const level = prior.system?.level ? `${prior.system.level}º círculo` : "Truque";
+      const where = onSheet ? "Continua na ficha, sem preparo." : "Removida da ficha. A cópia está salva aqui.";
+      const description = onSheet ? "" : `<details class="la-isolated"><summary>Descrição salva</summary>${
+        await foundry.applications.ux.TextEditor.implementation.enrichHTML(prior.system?.description?.value ?? "", { relativeTo: this.actor })}</details>`;
+      return `<article class="la-card la-swap"><h3>${escape(prior.name)}</h3>
+        <p>${escape(level)} · substituída por <strong>${escape(record.name)}</strong> · descanso ${record.round} · ${escape(new Date(record.date).toLocaleString("pt-BR"))}${record.user ? ` · ${escape(record.user)}` : ""}</p>
+        <p class="la-muted">${escape(where)}</p>${description}
+        ${row(button("Desfazer troca", "undoSwap", { id: record.id, icon: "fa-solid fa-rotate-left" }),
+          onSheet ? button("Abrir magia", "openPrior", { id: record.id }) : "",
+          button("Remover registro", "forgetSwap", { id: record.id }))}</article>`;
+    }));
+    return `<section class="la-swaps"><h2>Magias substituídas</h2>
+      ${rule("Cada troca guarda a magia anterior. Desfazer devolve a magia à ficha e remove a fórmula que entrou no lugar.")}${cards.join("")}</section>`;
+  }
+
+  async grim(state) {
     const infusion = state.infusion;
     const grant = infusion && game.actors.get(infusion.allyId)?.items.get(infusion.grantId);
     const released = Boolean(infusion?.used || grant && !grant.system.uses.value);
@@ -347,7 +387,8 @@ export class LabWindow extends ArcaneWindow {
         entry.inaccessible ? button("Encomendar pergaminho", "commission", { id }) : "",
         state.modules.martial && entry.level <= 3 && !entry.inaccessible ? button("Infundir equipamento", "infusion", { id }) : ""))).join("") || "<p>O Grimório está vazio.</p>")
       + (state.infusion ? card(`Infusão · ${state.infusion.gear}`, rule(`${state.infusion.name} · CD ${state.infusion.dc ?? "da ficha"} · ataque ${state.infusion.attack ?? "da ficha"}`)
-        + button(released ? "Uso registrado" : "Registrar liberação", "release", { disabled: released || !game.user.isGM })) : "");
+        + button(released ? "Uso registrado" : "Registrar liberação", "release", { disabled: released || !game.user.isGM })) : "")
+      + await this.swaps(state);
   }
 
   renderTasks(state) {
@@ -376,7 +417,7 @@ export class LabWindow extends ArcaneWindow {
       )).join("") || rule("Encomende ensaios na pesquisa especial. Solicite transcrições e encomendas no Grimório."),
       log: () => state.history.map(record => `<p>${escape(new Date(record.date).toLocaleString("pt-BR"))} · ${escape(record.description)}</p>`).join("") || "<p>Nenhum evento registrado.</p>"
     };
-    return `${tabs(sections, this.tab)}<main class="la-content" aria-label="${sections[this.tab]}">${render[this.tab]()}</main>
+    return `${tabs(sections, this.tab)}<main class="la-content" aria-label="${sections[this.tab]}">${await render[this.tab]()}</main>
       ${game.user.isGM ? row(button("Painel do mestre", "gm")) : ""}`;
   }
 }
@@ -384,21 +425,31 @@ export class LabWindow extends ArcaneWindow {
 export class GMWindow extends ArcaneWindow {
   static DEFAULT_OPTIONS = { window: { title: "Painel do mestre · Laboratório Arcano", icon: "fa-solid fa-list-check" } };
 
-  async perform(action, id) {
-    const app = new LabWindow({ actor: game.actors.get(id) });
-    app.tab = action === "proposals" ? "projects" : action === "tasks" ? "tasks" : "site";
-    return app.render({ force: true });
+  async perform(action, id, control) {
+    const actor = game.actors.get(id);
+    if (!actor) return;
+    const tab = action === "pending" ? control?.dataset.tab : action === "proposals" ? "projects" : action === "tasks" ? "tasks" : "site";
+    return game.modules.get(ID).api.open(actor, tab);
   }
 
   async content() {
     if (!game.user.isGM) return "<p>Área do mestre.</p>";
-    return `<main class="la-content">${game.actors.filter(actor => actor.type === "character").map(actor => {
+    const entries = game.actors.filter(actor => actor.type === "character").map(actor => {
       const state = readLab(actor);
+      return { actor, state, pending: [...approvals(state).values()] };
+    }).sort((a, b) => b.pending.length - a.pending.length);
+    const total = entries.reduce((sum, entry) => sum + entry.pending.length, 0);
+    const summary = total ? `<p class="la-alert" role="status"><i class="fa-solid fa-bell" aria-hidden="true"></i> ${total} ${total === 1 ? "ação aguarda" : "ações aguardam"} a sua aprovação.</p>`
+      : `<p class="la-muted">Nenhuma ação aguardando aprovação.</p>`;
+    return `<main class="la-content">${summary}${entries.map(({ actor, state, pending }) => {
       const review = Object.values(state.projects).filter(p => ["submitted", "finalReview"].includes(p.status)).length;
       const tasks = Object.keys(state.tasks).length;
-      return card(actor.name, `<p>${labJournal(actor) ? `Tier ${state.tier}${state.destroyed ? " · Destruído" : ""}` : "Sem laboratório registrado"}</p>`
+      const list = pending.length ? `<ul class="la-pending">${pending.map(item =>
+        `<li><button type="button" data-do="pending" data-id="${escape(actor.id)}" data-tab="${escape(item.tab)}">${escape(item.label)}</button></li>`).join("")}</ul>` : "";
+      return `<article class="la-card${pending.length ? " la-attention" : ""}"><h3>${escape(actor.name)}${pending.length ? ` <span class="la-badge">${pending.length}</span>` : ""}</h3>`
+        + `<p>${labJournal(actor) ? `Tier ${state.tier}${state.destroyed ? " · Destruído" : ""}` : "Sem laboratório registrado"}</p>${list}`
         + row(button("Consultar", "lab", { id: actor.id }), button(`Revisões (${review})`, "proposals", { id: actor.id }),
-          button(`Pendências (${tasks})`, "tasks", { id: actor.id })));
+          button(`Pendências (${tasks})`, "tasks", { id: actor.id })) + "</article>";
     }).join("") || "<p>Nenhum personagem disponível.</p>"}</main>`;
   }
 }

@@ -93,3 +93,15 @@
 }
 .laboratorio-arcano .la-list-option[hidden] { display: none; }
 .laboratorio-arcano .la-spell-lists details { margin: 0; }
+
+/* Aprovações do mestre e magias substituídas */
+.laboratorio-arcano .la-alert { margin: 0 0 .6rem; padding: .5rem .7rem; border: 1px solid var(--la-accent); border-radius: 5px; background: var(--la-accent-surface); font-weight: 700; }
+.laboratorio-arcano .la-card.la-attention { border-color: var(--la-accent); box-shadow: inset 4px 0 var(--la-accent); }
+.laboratorio-arcano .la-badge { display: inline-block; min-width: 1.4em; padding: 0 .4em; border-radius: 1em; background: var(--la-accent); color: #fff; font-size: .8em; text-align: center; vertical-align: middle; }
+.laboratorio-arcano .la-pending { margin: 0 0 .5rem; padding-left: 1.1rem; }
+.laboratorio-arcano .la-pending button { border: 0; background: none; padding: 0; min-height: 0; text-align: left; text-decoration: underline; cursor: pointer; }
+.laboratorio-arcano .la-swaps { margin-top: 1rem; }
+.laboratorio-arcano .la-swap { border-left: 3px solid var(--la-accent); }
+.chat-message.la-notice-message { border: 2px solid #975fe2; box-shadow: 0 0 6px color-mix(in srgb, #975fe2 55%, transparent); }
+.la-notice h3 { margin: 0 0 .3rem; color: #975fe2; }
+.la-notice ul { margin: .2rem 0 .5rem; padding-left: 1.1rem; }
