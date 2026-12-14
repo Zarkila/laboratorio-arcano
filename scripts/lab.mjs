@@ -100,6 +100,33 @@ const enforceAccess = (state, data) => {
     `O acesso precisa durar ao menos ${needed} horas.`);
 };
 
+// Regras da troca no Grimório, usadas pela ação e pela interface para explicar o mesmo resultado.
+export function swapWindow(actor, state, entry, name = entry.name) {
+  if (!state.tier || state.destroyed) return { ok: false, reason: "O laboratório precisa estar montado para fazer a troca." };
+  if (entry.inaccessible) return { ok: false, reason: "Esta fórmula ainda não pode ser aprendida. Ensine a um aliado apto ou encomende pergaminhos." };
+  if (!canCast(actor, entry.level)) return { ok: false, reason: `Seu personagem ainda não conjura magias de ${entry.level}º círculo. A troca fica liberada quando ele puder.` };
+  if (actor.items.some(other => other.type === "spell" && other.name === name)) return { ok: false, reason: "Essa magia já está na sua ficha." };
+  if (!state.rest) return { ok: false, reason: "A troca abre depois de um descanso longo registrado pela ficha. Descanse e volte aqui." };
+  if (state.rest.swap) return { ok: false, reason: `Você já fez a troca do descanso ${state.rounds}. A próxima troca abre após o próximo descanso longo.` };
+  return { ok: true, reason: `Disponível agora: uma troca no descanso ${state.rounds}, válida até o próximo descanso longo.` };
+}
+
+export function swapPlan(entry, prior, isGM = false) {
+  if (!prior || prior.type !== "spell") return { ok: false, reason: "Selecione uma magia da ficha para sair." };
+  if (prior.getFlag(ID, "grant")) return { ok: false, reason: "Protótipos e infusões temporárias não podem ser trocados." };
+  if (entry.level === 0 && prior.system.level !== 0) return { ok: false, reason: "Um truque só substitui outro truque." };
+  if (entry.level > 0 && prior.system.level === 0) return { ok: false, reason: "Uma magia de círculo não substitui um truque." };
+  if (entry.level >= 6 && prior.system.level !== entry.level) return { ok: false, reason: `A partir do 6º círculo, a magia que sai precisa ser de ${entry.level}º círculo.` };
+  if (entry.level > 0 && !(prior.system.prepared > 0) && !isGM) return { ok: false, reason: "A magia que sai precisa estar preparada." };
+  const prepares = CONFIG.DND5E.spellcasting[prior.system.method]?.prepares === true && prior.system.method !== "pact";
+  const mode = prior.system.level > 0 && prepares ? "unprepared" : "removed";
+  return {
+    ok: true, mode, needsGM: prior.system.level > 0 && !prepares,
+    effect: mode === "unprepared" ? `${prior.name} continua na ficha, apenas deixa de estar preparada.`
+      : `${prior.name} sai da ficha. Uma cópia completa fica salva no Grimório.`
+  };
+}
+
 function refreshProgress(state, project) {
   const halfway = Math.ceil(project.terms.goal / 2);
   if (project.creation && project.points >= halfway) project.prototype = true;
@@ -762,22 +789,19 @@ export const actions = {
   async swap({ actor, state, data, tx, user }) {
     live(state);
     const { entry, item } = selectGrim(state, data.projectId);
-    requireRule(state.rest && !state.rest.swap, "A troca está disponível uma vez por descanso longo.");
-    requireRule(canCast(actor, entry.level) && !entry.inaccessible, "O personagem ainda não pode aprender a fórmula.");
+    const availability = swapWindow(actor, state, entry, item.name);
+    requireRule(availability.ok, availability.reason);
     const prior = actor.items.get(data.priorId);
-    requireRule(!prior?.getFlag(ID, "grant"), "Protótipos e infusões temporárias não podem ser trocados.");
-    requireRule(prior?.type === "spell" && (entry.level === 0 ? prior.system.level === 0
-      : prior.system.level > 0 && (prior.system.prepared > 0 || user.isGM)), "Selecione uma magia preparada elegível para substituir.");
-    if (entry.level >= 6) requireRule(prior.system.level === entry.level, "Use outra magia do mesmo círculo.");
-    const handledAsPrepared = CONFIG.DND5E.spellcasting[prior.system.method]?.prepares === true && prior.system.method !== "pact";
-    if (prior.system.level > 0 && !handledAsPrepared) gmOnly(user);
-    requireRule(!actor.items.some(other => other.type === "spell" && other.name === item.name && other.id !== prior.id), "Essa magia já existe na ficha.");
+    const plan = swapPlan(entry, prior, user.isGM);
+    requireRule(plan.ok, plan.reason);
+    if (plan.needsGM) gmOnly(user);
+    const handledAsPrepared = plan.mode === "unprepared";
     const dataToAdd = spellSource(item);
     dataToAdd.system.method = prior.system.method;
     dataToAdd.system.prepared = prior.system.prepared;
     dataToAdd.system.sourceItem = prior.system.sourceItem;
     const previous = prior.toObject();
-    const kept = prior.system.level > 0 && handledAsPrepared;
+    const kept = handledAsPrepared;
     if (kept) {
       tx.stage(() => prior.update({ "system.prepared": 0 }), () => prior.update({ "system.prepared": previous.system.prepared }));
     } else {

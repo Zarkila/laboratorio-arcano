@@ -54,6 +54,7 @@ const log = fs.openSync(path.join(dir, "server.log"), "a");
 const server = spawn(process.execPath, [path.join(app, "main.mjs"), `--dataPath=${dir}`, `--port=${port}`, "--noupdate"], { cwd: app, stdio: ["ignore", log, log] });
 fs.closeSync(log);
 let browser;
+const errors = [];
 try {
   for (let attempt = 0; ; attempt++) {
     if (server.exitCode !== null || attempt >= 80) throw new Error(fs.readFileSync(path.join(dir, "server.log"), "utf8").slice(-3000));
@@ -63,7 +64,6 @@ try {
   browser = await chromium.launch({ headless: true });
   const viewport = { width: 1600, height: 1000 };
   const page = await browser.newPage({ viewport });
-  const errors = [];
   const consoleErrors = [];
   page.on("console", message => {
     if (["error", "warning"].includes(message.type()) && /laboratorio-arcano|descanso.*laborat|mestre ativo/i.test(message.text())) {
@@ -368,11 +368,19 @@ try {
     spell: "Centelha de Ensaio", type: "spell", activity: "save", activityName: "Salvaguarda do teste",
     damage: true, status: "completed"
   });
+  await lab.getByRole("button", { name: "Grimório", exact: true }).click();
+  await lab.getByText("Como a troca funciona").first().waitFor({ state: "visible" });
+  await lab.getByText("Neste descanso longo", { exact: false }).first().waitFor({ state: "visible" });
+  await lab.getByRole("heading", { name: "Magias substituídas" }).waitFor({ state: "visible" });
+  await lab.getByRole("button", { name: "Pesquisa", exact: true }).click();
+  await lab.getByText("Próximo passo:", { exact: false }).first().waitFor({ state: "visible" });
+  console.log("Grimório e Pesquisa explicam a fase atual, a troca e o descanso.");
 
   assert.deepEqual(consoleErrors, []);
   assert.deepEqual(errors, []);
   console.log("Foundry, dnd5e, Plutonium, Casa Bancária e Laboratório Arcano carregados.");
 } finally {
+  if (process.exitCode || errors?.length) console.log("Erros de página:", errors);
   await browser?.close();
   server.kill();
   if (server.exitCode === null) await new Promise(resolve => server.once("close", resolve));
@@ -425,7 +433,8 @@ async function testAdministration(page, player) {
     return { actorId: actor.id, labId, componentId: component.id, vesselId: vessel.id, grantId: grant.id, spellId: spell.id };
   });
   const { actorId } = adminLab;
-  await player.waitForFunction(actorId => game.actors.has(actorId), actorId);
+  // O cliente do jogador ainda termina de carregar aqui; a entrega do ator pode passar de 20 s.
+  await player.waitForFunction(actorId => game.actors.has(actorId), actorId, { timeout: 60000 });
   const playerDenied = await player.evaluate(async ([actorId, labId]) => {
     const { command } = await import("/modules/laboratorio-arcano/scripts/storage.mjs");
     const actor = game.actors.get(actorId);

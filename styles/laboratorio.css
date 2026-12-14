@@ -105,3 +105,34 @@
 .chat-message.la-notice-message { border: 2px solid #975fe2; box-shadow: 0 0 6px color-mix(in srgb, #975fe2 55%, transparent); }
 .la-notice h3 { margin: 0 0 .3rem; color: #975fe2; }
 .la-notice ul { margin: .2rem 0 .5rem; padding-left: 1.1rem; }
+
+/* Clareza das fases */
+.laboratorio-arcano .la-now { border: 1px solid var(--la-border); border-radius: 5px; padding: .55rem .7rem; margin-bottom: .6rem; background: var(--la-surface); }
+.laboratorio-arcano .la-now h3 { margin: 0 0 .35rem; font-size: 1rem; }
+.laboratorio-arcano .la-checklist { list-style: none; margin: 0 0 .4rem; padding: 0; display: grid; gap: .25rem; }
+.laboratorio-arcano .la-checklist li { display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; }
+.laboratorio-arcano .la-check-ok > i, .laboratorio-arcano .la-check-ok > p > i { color: #3d9a5b; }
+.laboratorio-arcano .la-check-used > i { opacity: .6; }
+.laboratorio-arcano .la-check-blocked > i, .laboratorio-arcano .la-check-blocked > p > i { color: #c0504d; }
+.laboratorio-arcano .la-check-wait > i { color: #d59a2b; }
+.laboratorio-arcano .la-swap-box { margin: .3rem 0 .5rem; padding: .4rem .55rem; border-radius: 4px; border: 1px dashed var(--la-border); }
+.laboratorio-arcano .la-swap-box p { margin: 0 0 .25rem; }
+.laboratorio-arcano .la-swap-box ol, .la-explain ol { margin: .25rem 0 0; padding-left: 1.2rem; }
+.la-explain { border-left: 3px solid #975fe2; padding: .35rem .6rem; margin: 0 0 .6rem; background: color-mix(in srgb, #975fe2 8%, transparent); border-radius: 0 4px 4px 0; }
+.la-explain h4 { margin: 0 0 .2rem; }
+.la-explain li { margin-bottom: .15rem; }
+.la-swap-table { width: 100%; margin-top: .5rem; font-size: .92em; }
+.la-swap-table td, .la-swap-table th { padding: .2rem .35rem; text-align: left; vertical-align: top; }
+.laboratorio-arcano .la-steps { display: flex; flex-wrap: wrap; gap: .25rem; list-style: none; margin: .2rem 0 .45rem; padding: 0; font-size: .82em; }
+.laboratorio-arcano .la-steps li { padding: .1rem .45rem; border-radius: 1em; border: 1px solid var(--la-border); opacity: .65; }
+.laboratorio-arcano .la-steps li.la-step-done { opacity: .9; }
+.laboratorio-arcano .la-steps li.la-step-done::before { content: "✓ "; }
+.laboratorio-arcano .la-steps li.la-step-current { opacity: 1; border-color: var(--la-accent); background: var(--la-accent-surface); font-weight: 700; }
+.laboratorio-arcano .la-guide { padding: .4rem .6rem; margin: .3rem 0 .5rem; border-radius: 4px; background: color-mix(in srgb, var(--la-accent) 7%, transparent); }
+.laboratorio-arcano .la-guide p { margin: 0 0 .25rem; }
+.laboratorio-arcano .la-guide ul { margin: .2rem 0 0; padding-left: 1.2rem; }
+.laboratorio-arcano .la-who { font-weight: 700; text-transform: uppercase; font-size: .8em; letter-spacing: .03em; }
+.laboratorio-arcano .la-waiting-player { box-shadow: inset 3px 0 #3d9a5b; }
+.laboratorio-arcano .la-waiting-gm { box-shadow: inset 3px 0 #d59a2b; }
+.laboratorio-arcano .la-waiting-rest { box-shadow: inset 3px 0 #5b7fc0; }
+.laboratorio-arcano .la-blockers { color: #c0504d; }

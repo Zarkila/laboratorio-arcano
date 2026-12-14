@@ -10,6 +10,7 @@ Suplemento de mesa para Foundry VTT 14.371 e dnd5e 6.1.2. A ficha do personagem 
 
 ## Na mesa
 
+- Cada projeto, encomenda e pendência mostra a fase em que está, o que acontece agora, o próximo passo e de quem é a vez: sua, do mestre ou do próximo descanso longo. As abas Pesquisa e Grimório abrem com o quadro **Neste descanso longo**, que lista o que ainda dá para fazer no descanso atual e o que só reabre no próximo. Toda ação que gasta ouro, espaço de magia, pergaminho ou o turno do descanso explica o que vai acontecer antes de você confirmar.
 - Abra **Laboratório** para registrar o espaço, construir e instalar módulos. O dinheiro sai da ficha. Registre os descansos longos pela ficha normal.
 - No painel do mestre, abra **Consultar → Laboratório**. **Desfazer upgrade** cancela uma obra ou reverte um upgrade concluído, devolve o ouro e restitui o componente quando o consumo foi registrado. **Excluir laboratório** apaga o registro e encerra os efeitos temporários de protótipos e infusões. O recipiente e as magias permanentes são preservados.
 - Em **Pesquisa**, use **Criar proposta** ou copie uma magia existente. O mestre revisa no painel. Inicie e pague o projeto aprovado, registre os turnos opcionais e acompanhe o protótipo e as pendências.

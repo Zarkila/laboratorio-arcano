@@ -1,9 +1,10 @@
 import { ArcaneWindow, ID, ask, button, choices, escape, input, readControl, tabs } from "./ui.mjs";
 import { readLab, command, labJournal } from "./storage.mjs";
 import { SpellCreator, chooseModel } from "./spells.mjs";
-import { availableSlots, canCast, eligibleScrolls } from "./lab.mjs";
+import { availableSlots, canCast, eligibleScrolls, swapPlan, swapWindow } from "./lab.mjs";
 import { COMPLICATIONS, MODULES, RESEARCH, RULES, SERVANT, TIERS, projectTerms, reversibleUpgrades } from "./rules.mjs";
 import { approvals } from "./notices.mjs";
+import { orderGuide, projectGuide, taskGuide } from "./guide.mjs";
 
 const sections = { site: "Laboratório", projects: "Pesquisa", grim: "Grimório", orders: "Pergaminhos", tasks: "Pendências", log: "Histórico" };
 const statuses = {
@@ -37,6 +38,31 @@ function allocations(items) {
 }
 
 function stateLabel(status) { return statuses[status] ?? status; }
+
+// Caixa "O que vai acontecer" usada nas confirmações.
+function explain(title, lines, extra = "") {
+  const items = lines.filter(Boolean);
+  return `<section class="la-explain"><h4><i class="fa-solid fa-circle-info" aria-hidden="true"></i> ${escape(title)}</h4>
+    <ol>${items.map(line => `<li>${escape(line)}</li>`).join("")}</ol>${extra}</section>`;
+}
+
+const STATUS_ICON = { ok: "fa-circle-check", used: "fa-circle-minus", blocked: "fa-circle-xmark", wait: "fa-hourglass-half" };
+const WAITING = { player: ["fa-user", "Sua vez"], gm: ["fa-crown", "Aguardando o mestre"], rest: ["fa-bed", "Aguardando descanso longo"], none: ["fa-check", "Nada pendente"] };
+function guideBox({ now, next, waiting, blockers = [], steps }, isGM) {
+  const [icon, label] = WAITING[waiting] ?? WAITING.none;
+  const who = waiting === "player" && isGM ? "Vez do jogador" : waiting === "gm" && isGM ? "Sua vez (mestre)" : label;
+  const stepper = steps ? `<ol class="la-steps">${steps.filter(step => step.state !== "skipped").map(step =>
+    `<li class="la-step-${step.state}"${step.state === "current" ? ' aria-current="step"' : ""}>${escape(step.label)}</li>`).join("")}</ol>` : "";
+  return `${stepper}<div class="la-guide la-waiting-${escape(waiting)}">
+    <p class="la-who"><i class="fa-solid ${icon}" aria-hidden="true"></i> ${escape(who)}</p>
+    <p><strong>Agora:</strong> ${escape(now)}</p><p><strong>Próximo passo:</strong> ${escape(next)}</p>
+    ${blockers.length ? `<ul class="la-blockers">${blockers.map(blocker => `<li>${escape(blocker)}</li>`).join("")}</ul>` : ""}</div>`;
+}
+
+function checklistItem(label, kind, text) {
+  return `<li class="la-check-${kind}"><i class="fa-solid ${STATUS_ICON[kind]}" aria-hidden="true"></i>
+    <strong>${escape(label)}</strong> <span>${escape(text)}</span></li>`;
+}
 
 export class LabWindow extends ArcaneWindow {
   static DEFAULT_OPTIONS = { window: { title: "Laboratório Arcano", icon: "fa-solid fa-flask" } };
@@ -85,12 +111,38 @@ export class LabWindow extends ArcaneWindow {
     if (action === "start") {
       const terms = projectTerms({ ...project, school: project.source.system.school, modules: state.modules });
       const cost = Math.max(0, terms.project + terms.catalysts - (project.credit ?? 0));
-      if (project.status === "paused" || await ask("Iniciar pesquisa", `<p>${escape(project.source.name)} · ${po(cost)} · ${terms.goal} pontos · CD ${terms.dc}</p>`)) {
+      const when = state.rest && !state.rest.closed && !state.rest.personal
+        ? "O turno deste descanso ainda está aberto: você já pode usar Realizar turno."
+        : "O primeiro turno acontece depois do próximo descanso longo, com o botão Realizar turno.";
+      const resume = project.status === "paused";
+      const confirmed = await ask(resume ? "Retomar pesquisa" : "Iniciar pesquisa", explain("O que vai acontecer", [
+        resume ? `Retomar não cobra nada. Os ${project.points} ponto(s) já feitos continuam valendo.` : `Saem ${po(cost)} das moedas da ficha agora.`,
+        `${project.source.name} vira o projeto ativo. Só um projeto fica ativo por vez.`,
+        `Cada turno rola Arcanismo contra CD ${terms.dc}: sucesso vale 1 ponto, ou 2 ao superar a CD em 5. A meta é ${terms.goal} pontos.`,
+        terms.catalysts ? `Inclui ${po(terms.catalysts)} de catalisadores. Este projeto especial também precisa de dois Pergaminhos de Ensaio, encomendados à parte.` : "",
+        when
+      ]));
+      if (confirmed) {
         await this.run("start", { projectId: id, cost });
       }
       return;
     }
-    if (action === "pause" || action === "close") return this.run(action, {});
+    if (action === "pause") {
+      const confirmed = await ask("Pausar pesquisa", explain("O que vai acontecer", [
+        `${project?.source.name ?? "O projeto"} deixa de ser o projeto ativo. Os pontos e o valor pago ficam guardados.`,
+        "Você pode iniciar outro projeto ou retomar este depois, sem pagar de novo."
+      ]));
+      return confirmed && this.run("pause", {});
+    }
+    if (action === "close") {
+      const confirmed = await ask("Encerrar oportunidade", explain("O que vai acontecer", [
+        "Fecha o turno de pesquisa deste descanso. O Altar e a infusão também ficam indisponíveis até o próximo descanso longo.",
+        state.modules.automaton && !state.automatonJammed && !state.rest?.personal && state.active
+          ? "Como você não pesquisou neste descanso, o Autômato Escriba rola d20 + tier pelo projeto ativo." : "",
+        "O teste de protótipo e a troca de magia continuam disponíveis até o próximo descanso longo."
+      ]));
+      return confirmed && this.run("close", {});
+    }
     if (action === "turn") {
       const advantage = { "": "Sem vantagem do laboratório" };
       const active = state.projects[state.active];
@@ -103,6 +155,17 @@ export class LabWindow extends ArcaneWindow {
       if (id !== "repair" && state.modules.table) fields.push(menu("Aliado conjurador, se usar a Mesa", "allyId",
         { "": "—", ...allocations(game.actors.filter(a => a.id !== actor.id && a.type === "character" && canCast(a, 0))) }),
         opt("O aliado está presente", "allyPresent"));
+      const hours = state.modules.hourglass ? 2 : 4;
+      const explanation = id === "repair" ? explain("O que vai acontecer", [
+        "Você gasta o turno de pesquisa deste descanso consertando o Autômato Escriba. Nenhum ponto é rolado.",
+        "O Autômato volta a trabalhar nos descansos em que você não pesquisar."
+      ]) : explain("O que vai acontecer", [
+        id === "dream" ? "Turno extra do Altar, feito enquanto você dormia ou meditava no laboratório. Ele não gasta o turno normal." : `Você passa ${hours} horas no laboratório, fora do tempo do descanso. Este é o turno normal deste descanso.`,
+        `Abre uma janela de rolagem: Arcanismo contra CD ${active?.terms?.dc ?? "do projeto"}. Lá você pode marcar vantagem, somar bônus e rerrolar antes de confirmar.`,
+        "Sucesso vale 1 ponto, ou 2 ao superar a CD em 5. Um 1 natural causa uma complicação, rolada em seguida.",
+        "Cancelar antes de rolar não gasta o turno. Depois que os dados aparecem, fechar a janela confirma o resultado."
+      ]);
+      fields.unshift(explanation);
       const data = await form(id === "repair" ? "Reparar o Autômato" : "Realizar turno de pesquisa", ...fields);
       return data && this.run("turn", { ...data, kind: id });
     }
@@ -112,6 +175,13 @@ export class LabWindow extends ArcaneWindow {
         ...(project.level === 0 ? [opt("Autorizar substituto de truque", "alternative")] : []));
       else if (project.level) fields.push(select("Espaço para gastar", "slot", availableSlots(actor, project.level)));
       if (state.modules.mind && !project.used.reviser) fields.push(opt("Pedir ajuda à Revisora", "reviser"));
+      fields.unshift(explain("O que vai acontecer", [
+        project.special ? "Teste supervisionado pelo mestre, dentro do laboratório. Consome o primeiro Pergaminho de Ensaio."
+          : project.level ? `Gasta o espaço de magia escolhido abaixo (${project.level}º círculo ou maior).` : "Truques não gastam espaço de magia.",
+        `Rola 1d6: com 1 ocorre uma complicação.${state.modules.dummy ? " O Boneco de Provas dispensa o d6 se o teste for dentro do laboratório." : ""}${state.modules.mind && !project.used.reviser ? " A Revisora também dispensa o d6, uma vez por projeto." : ""}`,
+        `Você recebe o item temporário Protótipo · ${project.source.name}, com um uso, que vale até o próximo descanso longo.`,
+        "Só um teste de protótipo por descanso longo."
+      ]));
       const data = await form("Testar protótipo", ...fields);
       return data && this.run("prototype", { ...data, projectId: id });
     }
@@ -119,12 +189,22 @@ export class LabWindow extends ArcaneWindow {
       const fields = project.special ? [
         select("Segundo pergaminho", "scrollId", allocations(project.level === 0 && game.user.isGM ? actor.items : eligibleScrolls(actor, project.level))),
         ...(project.level === 0 && game.user.isGM ? [opt("Autorizar substituto de truque", "alternative")] : [])
-      ] : [`<p>${escape(project.source.name)} será registrada no Grimório.</p>`];
+      ] : [];
+      fields.unshift(explain("O que vai acontecer", [
+        project.special ? "Consome o segundo Pergaminho de Ensaio, escolhido abaixo." : "",
+        `${project.source.name} vira uma magia do mundo e entra no Grimório.`,
+        "Ela não entra sozinha na sua ficha. Para usá-la, vá ao Grimório e use Trocar magia depois de um descanso longo.",
+        project.special ? "Se o personagem ainda não puder aprendê-la, a fórmula fica marcada para ensino a aliados ou encomenda de pergaminhos." : ""
+      ]));
       const data = await form("Concluir pesquisa", ...fields);
       return data && this.run("finish", { ...data, projectId: id });
     }
     if (action === "order") {
-      const data = await form("Encomendar Pergaminhos de Ensaio", input("Quantidade", "quantity", 2, { type: "number", min: 1, max: 2 }));
+      const data = await form("Encomendar Pergaminhos de Ensaio", explain("O que vai acontecer", [
+        `Cada pergaminho custa ${po(project.terms.scroll)} e é pago agora.`,
+        "O pedido vai para o mestre, que recebe um aviso e confirma a entrega na aba Pergaminhos.",
+        "O primeiro pergaminho é gasto no teste supervisionado do protótipo, e o segundo na conclusão. Eles só funcionam no laboratório e não podem ser vendidos."
+      ]), input("Quantidade", "quantity", 2, { type: "number", min: 1, max: 2 }));
       return data && this.run("order", { ...data, kind: "rehearsal", projectId: id });
     }
     if (action === "scribeWork") {
@@ -160,7 +240,10 @@ export class LabWindow extends ArcaneWindow {
           second: COMPLICATIONS[record.second]?.[0] ?? "Segundo resultado"
         }
       }[record.type];
-      const data = await form("Resolver pendência", rule(record.title), options ? select("Escolha", "choice", options) : note("Resolução do mestre"));
+      const guide = taskGuide(record, state, { isGM: game.user.isGM });
+      const consequences = options ? explain("O que cada escolha faz", Object.keys(options).map(key =>
+        guide.choices[key] ? `${options[key]}: ${guide.choices[key]}` : "")) : "";
+      const data = await form("Resolver pendência", rule(record.title), consequences, options ? select("Escolha", "choice", options) : note("Resolução do mestre"));
       return data && this.run("task", { ...data, taskId: id });
     }
     if (action === "openPrototype") return actor.items.get(state.prototypeGrant)?.sheet.render({ force: true });
@@ -170,16 +253,34 @@ export class LabWindow extends ArcaneWindow {
     }
     if (action === "swap") {
       const entry = state.grim[id];
-      const options = actor.itemTypes.spell.filter(item => !item.getFlag(ID, "grant") && (entry.level === 0 ? item.system.level === 0 : item.system.level > 0));
-      const data = await form("Trocar uma magia após o descanso", select("Magia que sai", "priorId", allocations(options)),
-        rule("A magia que sai fica registrada no Grimório, em Magias substituídas, e a troca pode ser desfeita depois."));
+      const availability = swapWindow(actor, state, entry);
+      if (!availability.ok) return ui.notifications.warn(availability.reason);
+      const plans = actor.itemTypes.spell.map(item => ({ item, plan: swapPlan(entry, item, game.user.isGM) })).filter(({ plan }) => plan.ok);
+      if (!plans.length) {
+        return ui.notifications.warn(entry.level === 0 ? "Você não tem um truque para trocar."
+          : entry.level >= 6 ? `Você não tem uma magia preparada de ${entry.level}º círculo para trocar.` : "Você não tem uma magia preparada para trocar.");
+      }
+      const label = ({ item, plan }) => `${item.name} (${item.system.level ? `${item.system.level}º` : "truque"})${plan.needsGM && !game.user.isGM ? " · exige o mestre" : ""}`;
+      const table = `<table class="la-swap-table"><thead><tr><th>Se sair</th><th>O que acontece com ela</th></tr></thead><tbody>${plans.map(entryPlan =>
+        `<tr><td>${escape(label(entryPlan))}</td><td>${escape(entryPlan.plan.effect)}${entryPlan.plan.needsGM ? " A troca de magias conhecidas ou de pacto é feita pelo mestre." : ""}</td></tr>`).join("")}</tbody></table>`;
+      const data = await form(`Trocar uma magia por ${entry.name}`,
+        explain("O que vai acontecer", [
+          `${entry.name} entra na sua ficha agora, no lugar da magia escolhida abaixo, com o mesmo modo de preparo.`,
+          `Isso usa a troca do descanso longo nº ${state.rounds}. A próxima troca abre no próximo descanso longo.`,
+          "A magia que sai fica salva no Grimório, em Magias substituídas, com o botão Desfazer troca."
+        ]),
+        select("Magia que sai", "priorId", Object.fromEntries(plans.map(entryPlan => [entryPlan.item.id, label(entryPlan)]))), table);
       return data && this.run("swap", { ...data, projectId: id });
     }
     if (action === "undoSwap") {
       const record = state.swaps[id];
       if (!record) return;
-      const confirmed = await ask("Desfazer troca", `<p>${escape(record.prior.name)} volta para a ficha no lugar de ${escape(record.name)}.</p>`
-        + (record.round === state.rounds ? "<p>A troca deste descanso fica disponível de novo.</p>" : ""));
+      const confirmed = await ask("Desfazer troca", explain("O que vai acontecer", [
+        `${record.name} sai da sua ficha. A fórmula continua no Grimório.`,
+        record.mode === "unprepared" ? `${record.prior.name} volta a ficar preparada.` : `${record.prior.name} volta para a ficha como estava antes da troca.`,
+        record.round === state.rounds ? "A troca foi feita neste descanso, então você pode trocar de novo agora."
+          : "A troca foi feita num descanso anterior. Desfazer não abre uma troca nova neste descanso."
+      ]));
       return confirmed && this.run("undoSwap", { swapId: id });
     }
     if (action === "forgetSwap") {
@@ -194,12 +295,31 @@ export class LabWindow extends ArcaneWindow {
     }
     if (action === "scribe" || action === "commission") {
       const data = await form(action === "scribe" ? "Iniciar transcrição" : "Encomendar pergaminho", rule(state.grim[id].name),
+        explain("O que vai acontecer", action === "scribe" ? [
+          "Você paga agora 75% do custo de inscrição de 2024.",
+          "Registre as horas trabalhadas na aba Pergaminhos, até 8 por dia da campanha. A magia precisa estar preparada ou ser conhecida enquanto você trabalha.",
+          "Quando as horas acabarem, o mestre recebe um aviso e confirma a entrega do pergaminho."
+        ] : [
+          "O pedido vai para o mestre, que recebe um aviso.",
+          "O mestre define custo, prazo e condições. O custo é cobrado nesse momento.",
+          "Depois o mestre confirma a entrega e o pergaminho aparece no seu inventário."
+        ]),
         ...(action === "scribe" && game.user.isGM ? [opt("Confirmar proficiência pela mesa", "exception")] : []));
       return data && this.run("order", { ...data, kind: action, projectId: id });
     }
     if (action === "teach" || action === "infusion") {
       const allies = game.actors.filter(a => a.type === "character" && a.id !== actor.id);
-      const selected = await form(action === "teach" ? "Ensinar a um aliado" : "Infundir equipamento", select("Aliado", action === "teach" ? "recipientId" : "allyId", allocations(allies)));
+      const selected = await form(action === "teach" ? "Ensinar a um aliado" : "Infundir equipamento",
+        explain("O que vai acontecer", action === "teach" ? [
+          "O pedido vai para o mestre, que recebe um aviso e define custo, prazo e condições.",
+          "O aliado precisa conseguir conjurar o círculo da magia quando o mestre confirmar a entrega.",
+          "Na entrega, a magia aparece na ficha do aliado."
+        ] : [
+          "Você gasta um espaço de magia agora e escolhe a arma ou armadura do aliado no próximo passo.",
+          "O aliado recebe a magia com um uso, usando a sua CD e o seu bônus de ataque. A concentração, se houver, é dele.",
+          "A infusão vale até o seu próximo descanso longo. Só uma infusão por vez."
+        ]),
+        select("Aliado", action === "teach" ? "recipientId" : "allyId", allocations(allies)));
       if (!selected) return;
       if (action === "teach") return this.run("order", { ...selected, kind: "teach", projectId: id });
       const ally = game.actors.get(selected.allyId);
@@ -232,7 +352,12 @@ export class LabWindow extends ArcaneWindow {
     const itemOptions = { "": "—", ...allocations(this.actor.items) };
     const stats = kind === "tier" ? TIERS[state.tier] : kind === "servant" ? SERVANT[state.servant] : MODULES[kind];
     if (!stats) return;
-    const fields = [rule(`${po(stats.cost)} · ${stats.rests} descanso(s) longo(s).`)];
+    const fields = [explain("O que vai acontecer", [
+      `Saem ${po(stats.cost)} das moedas da ficha agora.`,
+      stats.item || (kind === "tier" && state.tier === 2 && state.tier3Item) ? `O item exigido, escolhido abaixo, é consumido agora.` : "",
+      `A obra termina sozinha depois de ${stats.rests} descanso(s) longo(s) feito(s) pela ficha. Você pode seguir aventurando enquanto isso.`,
+      "O mestre pode cancelar a obra e devolver o ouro, se for preciso."
+    ])];
     if (kind === "tier" && state.tier === 0) fields.push(input("Nome do espaço", "site", ""), opt("É extradimensional, acessível, respirável e permite manter equipamentos", "confirmSite"));
     if (stats.item || kind === "tier" && state.tier === 2 && state.tier3Item) {
       fields.push(menu(`Item exigido · ${stats.item ?? state.tier3Item}`, "itemId", itemOptions));
@@ -286,8 +411,70 @@ export class LabWindow extends ArcaneWindow {
     if (data) return kind === "rest" ? this.run("rest", {}) : this.run("admin", { ...data, kind });
   }
 
+  restPanel(state) {
+    const rest = state.rest;
+    if (!state.tier && !Object.keys(state.projects).length) {
+      return `<section class="la-now">${rule("Comece pela aba Laboratório: registre o espaço e inicie o primeiro tier. A obra termina depois de um descanso longo feito pela ficha.")}</section>`;
+    }
+    if (!rest) {
+      return `<section class="la-now"><h3>Aguardando o primeiro descanso longo</h3>
+        ${rule("Pesquisa, protótipos e a troca de magias abrem depois de um descanso longo feito pela ficha do personagem. Quando ele terminar, esta área mostra o que você pode fazer.")}</section>`;
+    }
+    const active = state.projects[state.active];
+    const blocked = active && Object.values(state.tasks).some(task => task.projectId === active.id && task.blocking);
+    const items = [];
+    let turn;
+    if (rest.closed) turn = ["used", "Encerrado neste descanso."];
+    else if (rest.personal) turn = ["used", "Já usado neste descanso."];
+    else if (state.destroyed) turn = ["blocked", "O laboratório está destruído."];
+    else if (state.insomnia === state.rounds) turn = ["blocked", "A Insônia Arcana impede a pesquisa neste descanso."];
+    else if (!active) turn = ["blocked", "Nenhum projeto ativo. Inicie ou retome um projeto na aba Pesquisa."];
+    else if (blocked) turn = ["blocked", "Resolva a pendência do projeto na aba Pendências."];
+    else turn = ["ok", `Disponível: ${active.source.name}. Use Realizar turno na aba Pesquisa.`];
+    items.push(checklistItem("Turno de pesquisa", ...turn));
+    if (state.modules.dream) {
+      items.push(checklistItem("Altar do Sonho Lúcido", rest.dream || rest.closed ? "used" : "ok",
+        rest.dream ? "Já usado neste descanso." : rest.closed ? "Encerrado neste descanso." : "Turno extra se você dormiu no laboratório (intervalo de 7 dias)."));
+    }
+    const prototypes = Object.values(state.projects).filter(project => project.prototype && !["completed", "rejected"].includes(project.status)
+      && (!project.special || !project.tested));
+    if (prototypes.length) {
+      items.push(checklistItem("Teste de protótipo", state.lastPrototype === state.rounds ? "used" : "ok",
+        state.lastPrototype === state.rounds ? "Já usado neste descanso." : `Disponível: ${prototypes.map(project => project.source.name).join(", ")}.`));
+    }
+    if (Object.values(state.grim).some(entry => !entry.inaccessible)) {
+      items.push(checklistItem("Troca de magia", rest.swap ? "used" : "ok",
+        rest.swap ? "Já usada neste descanso." : "Disponível: uma troca na aba Grimório."));
+    }
+    if (state.modules.mind) {
+      items.push(checklistItem("Consulta à Arquivista", state.used.archive === state.rounds ? "used" : "ok",
+        state.used.archive === state.rounds ? "Já usada neste descanso." : "Disponível na aba Pendências."));
+    }
+    if (state.modules.martial) {
+      items.push(checklistItem("Infusão de equipamento", state.infusion ? "used" : rest.closed ? "used" : "ok",
+        state.infusion ? "Já existe uma infusão até o próximo descanso." : rest.closed ? "Encerrada neste descanso." : "Disponível na aba Grimório."));
+    }
+    return `<section class="la-now"><h3>Neste descanso longo (nº ${state.rounds})</h3><ul class="la-checklist">${items.join("")}</ul>
+      <p class="la-muted">O que já foi usado reabre no próximo descanso longo feito pela ficha.${rest.closed ? "" : " Encerrar oportunidade fecha só o turno de pesquisa, o Altar e a infusão deste descanso. Protótipo e troca continuam disponíveis."}</p></section>`;
+  }
+
+  swapBox(state, entry) {
+    const availability = swapWindow(this.actor, state, entry);
+    const steps = [
+      "Escolha uma magia da sua ficha para sair." + (entry.level === 0 ? " Precisa ser um truque." : entry.level >= 6 ? ` Precisa ser preparada e de ${entry.level}º círculo.` : " Precisa estar preparada."),
+      `${entry.name} entra na ficha no lugar dela, com o mesmo modo de preparo e a mesma classe.`,
+      "A magia que sai fica em Magias substituídas, no fim desta aba. Você pode desfazer a troca a qualquer momento.",
+      "Vale uma troca por descanso longo. Desfazer no mesmo descanso devolve a troca."
+    ];
+    return `<div class="la-swap-box la-check-${availability.ok ? "ok" : "blocked"}">
+      <p><i class="fa-solid ${availability.ok ? "fa-circle-check" : "fa-circle-xmark"}" aria-hidden="true"></i> <strong>Troca:</strong> ${escape(availability.reason)}</p>
+      <details><summary>Como a troca funciona</summary><ol>${steps.map(step => `<li>${escape(step)}</li>`).join("")}</ol></details></div>`;
+  }
+
   site(state) {
-    const constructions = state.works.map(w => card(w.name, rule(`Faltam ${w.remaining} descanso(s) longo(s).`))).join("");
+    const constructions = state.works.map(w => card(`Em construção · ${w.name}`, rule(w.remaining === 1
+      ? "Termina no próximo descanso longo feito pela ficha."
+      : `Faltam ${w.remaining} descansos longos feitos pela ficha. Ela termina sozinha.`))).join("");
     const tiers = card("Construção e tiers", rule(RULES.build) + TIERS.map((tier, i) =>
       `<p><strong>${escape(tier.name)}</strong> · até ${tier.max}º · ${po(tier.cost)} · ${tier.rests} descanso(s) · ${tier.bonus ? `+${tier.bonus} em Arcanismo` : "habilita pesquisa"}${i === 2 ? " e uma vantagem por projeto" : ""}</p>`).join("")
       + (state.tier < 3 && !state.destroyed && !state.works.some(w => w.kind === "tier")
@@ -336,13 +523,14 @@ export class LabWindow extends ArcaneWindow {
         if (project.status !== "submitted") actions.push(button("Reabrir custos", "reprice", { id: key }));
       }
       const info = project.terms ? `<p>CD ${project.terms.dc} · ${project.points}/${project.terms.goal} pontos</p><progress max="${project.terms.goal}" value="${project.points}"></progress>` : "";
-      return card(project.source.name, `<p>${escape(stateLabel(project.status))} · ${project.level || "Truque"} · ${project.creation ? "Criação" : "Pesquisa"}${project.special ? " especial" : ""}</p>`
-        + info + (project.note ? rule(project.note) : "") + row(...actions));
+      const guide = projectGuide(project, state, { isGM: game.user.isGM, canCast: canCast(this.actor, project.level) });
+      return card(project.source.name, `<p>${escape(stateLabel(project.status))} · ${project.level ? `${project.level}º círculo` : "Truque"} · ${project.creation ? "Criação" : "Pesquisa"}${project.special ? " especial" : ""}</p>`
+        + info + guideBox(guide, game.user.isGM) + (project.note ? rule(`Mensagem do mestre: ${project.note}`) : "") + row(...actions));
     }).join("");
     return `<div class="la-section-heading"><h2>Pesquisa de magias</h2>
         ${row(button("Criar proposta", "creator"), button("Pesquisar magia existente", "existing"), game.user.isGM ? button("Criador avulso", "standalone") : "")}
       </div>`
-      + `<p>${rest ? `Descanso ${state.rounds} · ${rest.closed ? "Oportunidade encerrada" : rest.personal ? "Turno normal utilizado" : "Oportunidade aberta"}` : "Aguardando descanso longo."}</p>`
+      + this.restPanel(state)
       + (rest && !rest.closed ? row(button("Realizar turno", "turn", { id: "normal", disabled: Boolean(!state.active || rest.personal || state.destroyed) }),
         state.modules.dream ? button("Usar o Altar", "turn", { id: "dream", disabled: Boolean(!state.active || rest.dream) }) : "",
         state.automatonJammed ? button("Reparar Autômato", "turn", { id: "repair", disabled: rest.personal }) : "",
@@ -379,10 +567,13 @@ export class LabWindow extends ArcaneWindow {
     const infusion = state.infusion;
     const grant = infusion && game.actors.get(infusion.allyId)?.items.get(infusion.grantId);
     const released = Boolean(infusion?.used || grant && !grant.system.uses.value);
-    return rule(RULES.grim) + (Object.entries(state.grim).map(([id, entry]) => card(entry.name,
+    return this.restPanel(state) + rule("Uma fórmula concluída fica aqui, no Grimório. Ela não entra sozinha na sua ficha: use Trocar magia depois de um descanso longo para colocá-la no lugar de outra.")
+      + `<details><summary>Regras do Grimório</summary>${rule(RULES.grim)}</details>` + (Object.entries(state.grim).map(([id, entry]) => card(entry.name,
       `<p>${entry.level ? `${entry.level}º círculo` : "Truque"}${entry.inaccessible ? " · Fórmula para ensino ou encomenda" : ""}</p>`
+      + (entry.inaccessible ? rule("Seu personagem ainda não pode aprender esta fórmula. Ela pode ser ensinada a um aliado apto ou usada para encomendar pergaminhos. O mestre libera o aprendizado quando a ficha ficar elegível.")
+        : game.items.has(entry.itemId) ? this.swapBox(state, entry) : "")
       + row(button("Abrir magia nativa", "openSpell", { id }),
-        !entry.inaccessible ? button("Trocar magia após descanso", "swap", { id, disabled: !state.rest || state.rest.swap }) : button("Ensinar a um aliado", "teach", { id }),
+        !entry.inaccessible ? button("Trocar magia", "swap", { id, disabled: !swapWindow(this.actor, state, entry).ok }) : button("Ensinar a um aliado", "teach", { id }),
         state.modules.desk && entry.level <= 5 && !entry.inaccessible ? button("Transcrever", "scribe", { id }) : "",
         entry.inaccessible ? button("Encomendar pergaminho", "commission", { id }) : "",
         state.modules.martial && entry.level <= 3 && !entry.inaccessible ? button("Infundir equipamento", "infusion", { id }) : ""))).join("") || "<p>O Grimório está vazio.</p>")
@@ -398,7 +589,12 @@ export class LabWindow extends ArcaneWindow {
     })) : "") + (Object.values(state.tasks).map(t => card(escape(t.type === "chooseComplication" ? "Complicação" : ({
       components: "Componentes Arruinados", repeat: "Estante Sussurrante", vizier: "Vizir Primordial", complication: "Acólito Elemental",
       favor: "Atenção Indesejada", echo: "Eco Instável", escape: "Fuga Experimental", archive: "Consulta à Arquivista"
-    })[t.type] ?? "Pendência"), rule(t.title) + button("Resolver", "task", {
+    })[t.type] ?? "Pendência"), rule(t.title) + (() => {
+      const guide = taskGuide(t, state, { isGM: game.user.isGM });
+      const who = guide.who === "gm" ? (game.user.isGM ? "Sua vez (mestre)" : "Aguardando o mestre") : (game.user.isGM ? "Vez do jogador" : "Sua vez");
+      return `<div class="la-guide la-waiting-${guide.who}"><p class="la-who"><i class="fa-solid ${guide.who === "gm" ? "fa-crown" : "fa-user"}" aria-hidden="true"></i> ${escape(who)}</p>
+        <p>${escape(guide.what)}</p>${Object.keys(guide.choices).length ? `<ul>${Object.values(guide.choices).map(choice => `<li>${escape(choice)}</li>`).join("")}</ul>` : ""}</div>`;
+    })() + button("Resolver", "task", {
       id: t.id, disabled: narrative.includes(t.type) && !game.user.isGM
     }))).join("") || "<p>Nenhuma pendência.</p>");
   }
@@ -410,7 +606,8 @@ export class LabWindow extends ArcaneWindow {
       tasks: () => this.renderTasks(state),
       orders: () => Object.entries(state.orders).map(([id, order]) => card(order.name,
         `<p>${escape(stateLabel(order.status))}${order.remaining ? ` · ${order.remaining} hora(s) de trabalho` : ""}</p>`
-        + (order.note ? rule(order.note) : "")
+        + guideBox(orderGuide(order, { isGM: game.user.isGM }), game.user.isGM)
+        + (order.note ? rule(`Condições combinadas: ${order.note}`) : "")
         + (order.status === "inProgress" ? button("Registrar horas", "scribeWork", { id }) : "")
         + (game.user.isGM && ["ready", "awaiting", "scheduled"].includes(order.status)
           ? button(order.status === "awaiting" && ["teach", "commission"].includes(order.kind) ? "Definir custo e prazo" : "Confirmar entrega", "deliver", { id }) : "")
